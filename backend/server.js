@@ -13,6 +13,8 @@ const { Server } = require("socket.io");
 const rateLimit = require("express-rate-limit");
 const { errorHandler, notFoundHandler } = require('./middleware/errorMiddleware');
 const { setupCopilotSocket } = require('./controllers/copilotController');
+const { tokenAuthMiddleware } = require('./middleware/authMiddleware');
+const { logActivity } = require('./utils/logger');
 
 const path = require("path");
 
@@ -111,6 +113,7 @@ const { emailHealthLimiter } = require('./middleware/rateLimiter');
 // --- Health / Ping Keep-Alive Endpoints ---
 // Fast endpoints for Render keep-alive and external monitors (e.g. cron-job.org / UptimeRobot)
 // Placed before express-session to bypass database session lookups entirely (<2ms response)
+app.get('/favicon.ico', (req, res) => res.status(204).end());
 app.get("/ping", (req, res) => {
   res.status(200).json({ status: "alive", timestamp: new Date().toISOString() });
 });
@@ -196,11 +199,12 @@ const sessionMiddleware = session({
     httpOnly: true,
     secure: env.NODE_ENV === "production", 
     sameSite: env.NODE_ENV === "production" ? "none" : "lax",
-    maxAge: 4 * 60 * 60 * 1000 // 4 hours inactivity timeout
+    maxAge: 24 * 60 * 1000 // 24 minutes inactivity timeout
   },
 });
 
 app.use(sessionMiddleware);
+app.use(tokenAuthMiddleware); // Dual-layer inspection for Safari / iOS ITP cross-site resilience
 
 const server = http.createServer(app);
 const io = new Server(server, {
@@ -223,7 +227,7 @@ io.use((socket, next) => {
   sessionMiddleware(socket.request, {}, next);
 });
 
-// Global State Trackers
+// Global State Trackers for Multi-Tab Presence & Graceful Disconnect
 const activeTabs = {}; 
 const disconnectTimeouts = {};
 
@@ -231,7 +235,23 @@ setupCopilotSocket(io);
 
 io.on("connection", (socket) => {
   const session = socket.request?.session;
-  console.log("WebSocket client connected:", socket.id, "Session user:", session?.username || session?.usn || "anonymous");
+  console.log("WebSocket client connected:", socket.id, "Session user:", session?.username || session?.faculty_id || session?.dept_id || session?.usn || "anonymous");
+
+  // Track authenticated user session tabs (Admin, Department, Faculty)
+  let userKey = null;
+  if (session && session.role && session.role !== 'student') {
+    userKey = `${session.role}:${session.dept_id || session.faculty_id || session.username}`;
+    socket.userKey = userKey;
+    socket.userSession = { ...session };
+    socket.userSessionId = socket.request?.sessionID;
+    activeTabs[userKey] = (activeTabs[userKey] || 0) + 1;
+
+    if (disconnectTimeouts[userKey]) {
+      clearTimeout(disconnectTimeouts[userKey]);
+      delete disconnectTimeouts[userKey];
+      console.log(`[AUTH] Reconnected within grace period for ${userKey} (Timer cleared)`);
+    }
+  }
 
   socket.on("register_dashboard", (data) => {
     const session = socket.request?.session;
@@ -249,21 +269,70 @@ io.on("connection", (socket) => {
     }
 
     if (!dept_id) return;
-    
     socket.dept_id = dept_id;
-    activeTabs[dept_id] = (activeTabs[dept_id] || 0) + 1;
-    
-    if (disconnectTimeouts[dept_id]) {
-      clearTimeout(disconnectTimeouts[dept_id]);
-      delete disconnectTimeouts[dept_id];
-      console.log(`[AUTH] Disconnect timer canceled for ${dept_id} (Reconnected)`);
+
+    if (!socket.userKey && session.role) {
+      const uKey = `${session.role}:${session.dept_id || session.faculty_id || session.username}`;
+      socket.userKey = uKey;
+      socket.userSession = { ...session };
+      socket.userSessionId = socket.request?.sessionID;
+      activeTabs[uKey] = (activeTabs[uKey] || 0) + 1;
+
+      if (disconnectTimeouts[uKey]) {
+        clearTimeout(disconnectTimeouts[uKey]);
+        delete disconnectTimeouts[uKey];
+      }
     }
   });
 
   socket.on("disconnect", () => {
-    const dept_id = socket.dept_id;
-    if (dept_id) {
-      activeTabs[dept_id] = Math.max(0, activeTabs[dept_id] - 1);
+    const uKey = socket.userKey;
+    if (uKey) {
+      activeTabs[uKey] = Math.max(0, (activeTabs[uKey] || 1) - 1);
+      console.log(`[AUTH] Tab disconnected for ${uKey}. Remaining active tabs: ${activeTabs[uKey]}`);
+      
+      if (activeTabs[uKey] === 0) {
+        console.log(`[AUTH] All tabs closed for ${uKey}. Starting 5s grace timer before tab-close auto-logout.`);
+        
+        const cachedSession = socket.userSession;
+        const cachedSessionId = socket.userSessionId;
+        const dummyReq = {
+          headers: socket.request?.headers || {},
+          socket: { remoteAddress: socket.request?.connection?.remoteAddress || socket.handshake?.address },
+          ip: socket.handshake?.address || socket.request?.connection?.remoteAddress || '127.0.0.1'
+        };
+
+        disconnectTimeouts[uKey] = setTimeout(async () => {
+          delete disconnectTimeouts[uKey];
+          if ((activeTabs[uKey] || 0) === 0) {
+            // Verify session is still alive in MySQL before logging to avoid double-logging manual logouts
+            if (sessionStore && typeof sessionStore.get === 'function' && cachedSessionId) {
+              sessionStore.get(cachedSessionId, async (err, liveSession) => {
+                if (!err && liveSession) {
+                  console.log(`[AUTH] 5s grace expired with 0 active tabs for ${uKey}. Executing auto-logout (Browser Tab Closed).`);
+                  try {
+                    if (cachedSession?.role === 'admin') {
+                      await logActivity(dummyReq, 'ADMIN', 'LOGOUT', 'AUTH', `System Administrator (${cachedSession.username || 'admin'}) logged out (Browser Tab Closed)`, 'SUCCESS');
+                    } else if (cachedSession?.role === 'department' && cachedSession?.dept_id) {
+                      await logActivity(dummyReq, cachedSession.dept_id, 'LOGOUT', 'AUTH', `Department (${cachedSession.dept_id}) logged out (Browser Tab Closed)`, 'SUCCESS');
+                    } else if (cachedSession?.role === 'faculty' && cachedSession?.faculty_id) {
+                      await logActivity(dummyReq, cachedSession.dept_id || 'FACULTY', 'LOGOUT', 'AUTH', `Faculty member (${cachedSession.name || cachedSession.faculty_id}) logged out (Browser Tab Closed)`, 'SUCCESS');
+                    }
+
+                    if (typeof sessionStore.destroy === 'function') {
+                      sessionStore.destroy(cachedSessionId, (destroyErr) => {
+                        if (destroyErr) console.error("Error destroying session on tab close:", destroyErr);
+                      });
+                    }
+                  } catch (e) {
+                    console.error("[AUTH] Error during tab-close auto-logout:", e);
+                  }
+                }
+              });
+            }
+          }
+        }, 5000);
+      }
     }
     console.log("WebSocket client disconnected:", socket.id);
   });
@@ -304,39 +373,53 @@ app.use(notFoundHandler);
 // 2. Catch all other unhandled errors (500)
 app.use(errorHandler);
 
+const db = require("./config/db");
+const submissionQueue = require("./services/submissionQueue");
+
 const PORT = process.env.PORT || 8081;
 if (require.main === module) {
-  server.listen(PORT, () => {
-    console.log(`Server running on port ${PORT}`);
-
-    // Self-ping to keep Render free tier awake if deployed or configured
-    const targetUrl = process.env.RENDER_EXTERNAL_URL || process.env.BACKEND_URL;
-    if (targetUrl) {
-      const intervalMinutes = 10;
-      const intervalMs = intervalMinutes * 60 * 1000;
-      const httpLib = targetUrl.startsWith("https") ? require("https") : require("http");
-
-      setInterval(() => {
-        httpLib.get(`${targetUrl}/ping`, (res) => {
-          res.resume(); // Consume and discard data stream to free socket memory
-          if (res.statusCode === 200) {
-            console.log(`[Keep-Alive] Self-ping to ${targetUrl}/ping succeeded (status: 200)`);
-          } else {
-            console.warn(`[Keep-Alive] Self-ping warning: non-200 status (${res.statusCode})`);
-          }
-        }).on("error", (err) => {
-          console.warn(`[Keep-Alive] Self-ping warning: ${err.message}`);
-        });
-      }, intervalMs);
-
-      console.log(`[Keep-Alive] Configured keep-alive pinger for ${targetUrl}/ping every ${intervalMinutes} minutes.`);
+  (async () => {
+    try {
+      if (db.ensureReady) {
+        await Promise.race([
+          db.ensureReady,
+          new Promise((_, reject) => setTimeout(() => reject(new Error('Startup migration timeout (15s)')), 15000))
+        ]);
+      }
+    } catch (bootErr) {
+      console.warn('[Startup Migration Notice]:', bootErr.message);
     }
-  });
+
+    server.listen(PORT, () => {
+      console.log(`Server running on port ${PORT}`);
+
+      // Self-ping to keep Render free tier awake if deployed or configured
+      const targetUrl = process.env.RENDER_EXTERNAL_URL || process.env.BACKEND_URL;
+      if (targetUrl) {
+        const intervalMinutes = 10;
+        const intervalMs = intervalMinutes * 60 * 1000;
+        const httpLib = targetUrl.startsWith("https") ? require("https") : require("http");
+
+        setInterval(() => {
+          httpLib.get(`${targetUrl}/ping`, (res) => {
+            res.resume(); // Consume and discard data stream to free socket memory
+            if (res.statusCode === 200) {
+              console.log(`[Keep-Alive] Self-ping to ${targetUrl}/ping succeeded (status: 200)`);
+            } else {
+              console.warn(`[Keep-Alive] Self-ping warning: non-200 status (${res.statusCode})`);
+            }
+          }).on("error", (err) => {
+            console.warn(`[Keep-Alive] Self-ping warning: ${err.message}`);
+          });
+        }, intervalMs);
+
+        console.log(`[Keep-Alive] Configured keep-alive pinger for ${targetUrl}/ping every ${intervalMinutes} minutes.`);
+      }
+    });
+  })();
 }
 
 // --- Process Lifecycle & Graceful Shutdown ---
-const db = require("./config/db");
-const submissionQueue = require("./services/submissionQueue");
 
 const gracefulShutdown = (signal) => {
   console.log(`[SYSTEM] Received ${signal}. Initiating graceful shutdown...`);

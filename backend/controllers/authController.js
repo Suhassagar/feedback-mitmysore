@@ -1,6 +1,7 @@
 const db = require('../config/db');
 const bcrypt = require('bcrypt');
 const { logActivity, logSecurityAlert } = require('../utils/logger');
+const { generateStudentToken } = require('../utils/studentToken');
 
 const adminLogin = async (req, res) => {
   let { username, password } = req.body;
@@ -136,7 +137,7 @@ const facultyLogin = async (req, res) => {
         req.session.name = faculty.name;
         req.session.must_change_password = isDefaultPwd;
 
-        // Note: Faculty login events are not recorded or saved in department logs
+        await logActivity(req, deptIdUpper, 'LOGIN', 'AUTH', `Faculty member (${faculty.name} - ${faculty.faculty_id}) logged into the portal`, 'SUCCESS');
         return res.json({ 
           success: true, 
           message: "Login successful", 
@@ -224,19 +225,79 @@ const studentLogin = async (req, res) => {
       });
     }
     
-    // Bind student to current active session and mark as pending if not already completed for THIS session
-    const isAlreadyDoneThisSession = (students[0].session_id === session_id && students[0].feedback_given === 'done');
+    // Bind student to current active session and verify active cycle submission state
+    const currentCycle = session.current_cycle || 1;
+    const existingCycleSubmission = await db('global_student_cycle_submissions')
+      .where({ session_id, student_usn: usn, cycle_number: currentCycle })
+      .first();
+
+    const isAlreadyDoneThisCycle = !!existingCycleSubmission;
+    const targetStatus = isAlreadyDoneThisCycle ? 'done' : 'pending';
     await db('global_students')
       .where({ usn, dept_id })
       .update({
         session_id,
-        feedback_given: isAlreadyDoneThisSession ? 'done' : 'pending'
+        feedback_given: targetStatus
       });
+
+    // Cycle-isolated participation tracking: Mark this student as pending for the active cycle
+    await db('global_student_cycle_tracking')
+      .insert({
+        session_id,
+        dept_id,
+        student_usn: usn,
+        cycle_number: currentCycle,
+        status: targetStatus,
+        first_login_at: db.fn.now()
+      })
+      .onConflict(['session_id', 'student_usn', 'cycle_number'])
+      .merge({
+        status: targetStatus,
+        first_login_at: db.raw('COALESCE(first_login_at, CURRENT_TIMESTAMP)')
+      })
+      .catch(e => console.warn('Student login cycle tracking notice:', e.message));
+
+    const io = req.app?.get('io');
+    if (io) {
+      io.emit("STUDENT_PARTICIPATION_UPDATED", {
+        session_id,
+        dept_id,
+        student_usn: usn,
+        cycle_number: currentCycle,
+        status: targetStatus
+      });
+      io.emit("NEW_FEEDBACK_RECEIVED", { dept_id, session_id });
+    }
+
+    // Generate signed ephemeral token for Safari / iOS ITP cross-site resilience
+    const studentToken = generateStudentToken({
+      usn,
+      dept_id,
+      session_id,
+      name: students[0].name,
+      sem: students[0].sem,
+      section: students[0].section,
+      feedback_start_time: Date.now()
+    });
     
     return req.session.regenerate(async (regenErr) => {
       if (regenErr) {
         console.error("Session regeneration error:", regenErr);
-        return res.status(500).json({ success: false, message: "Session initialization error" });
+        // Fallback: If session store fails or blocks, return token so mobile students can still proceed
+        return res.json({
+          success: true,
+          message: "Login successful",
+          token: studentToken,
+          student: { usn, name: students[0].name, dept_id },
+          session: { 
+            session_id, 
+            sem: session.sem, 
+            section: session.section,
+            current_cycle: session.current_cycle || 1,
+            total_cycles: session.total_cycles || 4,
+            is_already_done: isAlreadyDoneThisCycle
+          }
+        });
       }
 
       req.session.role = 'student';
@@ -252,8 +313,16 @@ const studentLogin = async (req, res) => {
       return res.json({ 
         success: true, 
         message: "Login successful", 
+        token: studentToken,
         student: { usn, name: students[0].name, dept_id },
-        session: { session_id, sem: session.sem, section: session.section } 
+        session: { 
+          session_id, 
+          sem: session.sem, 
+          section: session.section,
+          current_cycle: session.current_cycle || 1,
+          total_cycles: session.total_cycles || 4,
+          is_already_done: isAlreadyDoneThisCycle
+        } 
       });
     });
   } catch (err) {
@@ -263,13 +332,25 @@ const studentLogin = async (req, res) => {
 };
 
 const logout = async (req, res) => {
-  const { role, dept_id, username } = req.session || {};
-  
-  // Only record audit log for Admin and Department accounts (student and faculty logouts are not recorded)
+  const { role, dept_id, username, faculty_id, name } = req.session || {};
+  const reason = req.body?.reason;
+  const isInactive = reason === 'INACTIVITY_TIMEOUT_24M';
+
   if (role === 'admin') {
-    await logActivity(req, 'ADMIN', 'LOGOUT', 'AUTH', `System Administrator (${username || 'admin'}) logged out`, 'SUCCESS');
+    const desc = isInactive 
+      ? `System Administrator (${username || 'admin'}) logged out (24 minutes Inactivity Timeout)` 
+      : `System Administrator (${username || 'admin'}) logged out`;
+    await logActivity(req, 'ADMIN', 'LOGOUT', 'AUTH', desc, 'SUCCESS');
   } else if (role === 'department' && dept_id) {
-    await logActivity(req, dept_id, 'LOGOUT', 'AUTH', `Department (${dept_id}) logged out of the system`, 'SUCCESS');
+    const desc = isInactive 
+      ? `Department (${dept_id}) logged out (24 minutes Inactivity Timeout)` 
+      : `Department (${dept_id}) logged out of the system`;
+    await logActivity(req, dept_id, 'LOGOUT', 'AUTH', desc, 'SUCCESS');
+  } else if (role === 'faculty' && faculty_id) {
+    const desc = isInactive 
+      ? `Faculty member (${name || faculty_id}) logged out (24 minutes Inactivity Timeout)` 
+      : `Faculty member (${name || faculty_id}) logged out`;
+    await logActivity(req, dept_id || 'FACULTY', 'LOGOUT', 'AUTH', desc, 'SUCCESS');
   }
 
   req.session.destroy(err => {
@@ -280,12 +361,14 @@ const logout = async (req, res) => {
 };
 
 const silentLogout = async (req, res) => {
-  const { role, dept_id, username } = req.session || {};
+  const { role, dept_id, username, faculty_id, name } = req.session || {};
   
   if (role === 'admin') {
     await logActivity(req, 'ADMIN', 'LOGOUT', 'AUTH', `System Administrator (${username || 'admin'}) logged out (Browser Tab Closed)`, 'SUCCESS');
   } else if (role === 'department' && dept_id) {
     await logActivity(req, dept_id, 'LOGOUT', 'AUTH', `Department (${dept_id}) logged out (Browser Tab Closed)`, 'SUCCESS');
+  } else if (role === 'faculty' && faculty_id) {
+    await logActivity(req, dept_id || 'FACULTY', 'LOGOUT', 'AUTH', `Faculty member (${name || faculty_id}) logged out (Browser Tab Closed)`, 'SUCCESS');
   }
 
   req.session.destroy(err => {
@@ -312,6 +395,7 @@ const checkSession = async (req, res) => {
         if (d) {
           // Check if department is inactive/suspended
           if (d.is_active === 0 || d.is_active === false) {
+            await logActivity(req, req.session.dept_id || 'SECURITY', 'FORCED_LOGOUT', 'SECURITY', `Department account (${req.session.dept_id}) deactivated by Admin`, 'WARNING');
             return req.session.destroy(() => {
               res.clearCookie('connect.sid');
               return res.status(403).json({ success: false, message: "Department account has been deactivated. Contact Admin." });
@@ -356,6 +440,7 @@ const checkSession = async (req, res) => {
           });
         }
         if (f.is_active === 0 || f.is_active === false) {
+          await logActivity(req, req.session.dept_id || 'SECURITY', 'FORCED_LOGOUT', 'SECURITY', `Faculty account (${req.session.faculty_id}) deactivated by Admin`, 'WARNING');
           return req.session.destroy(() => {
             res.clearCookie('connect.sid');
             return res.status(403).json({ success: false, message: "Your account has been deactivated. Please contact your Department." });
@@ -395,6 +480,7 @@ const checkSession = async (req, res) => {
         faculty_id: req.session.faculty_id,
         must_change_password: Boolean(req.session.must_change_password),
         usn: req.session.usn,
+        session_id: req.session.session_id,
         sem: req.session.sem,
         section: req.session.section,
         logo_url,

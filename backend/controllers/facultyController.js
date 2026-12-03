@@ -328,31 +328,119 @@ const removeFacultyPhotoByAdmin = async (req, res) => {
 //=========================================================
 const deleteFaculty = async (req, res) => {
   const { faculty_id } = req.params;
-  const dept_id = req.session?.dept_id || req.query.dept_id || req.body?.dept_id;
+  const dept_id = req.session?.dept_id || req.query?.dept_id || req.body?.dept_id;
+
+  if (!faculty_id || typeof faculty_id !== 'string') {
+    return res.status(400).json({ success: false, message: "Valid faculty_id is required" });
+  }
+
+  const cleanFacultyId = faculty_id.trim();
+  const upperFacId = cleanFacultyId.toUpperCase();
+  const cleanDeptId = dept_id ? String(dept_id).trim().toUpperCase() : null;
 
   const trx = await db.transaction();
   try {
-    const q = trx('global_faculty').where({ faculty_id });
-    if (dept_id) q.andWhere({ dept_id });
+    const q = trx('global_faculty')
+      .whereRaw('UPPER(TRIM(faculty_id)) = ?', [upperFacId])
+      .forUpdate();
+
+    if (cleanDeptId) {
+      q.andWhereRaw('UPPER(TRIM(dept_id)) = ?', [cleanDeptId]);
+    }
+
     const faculty = await q.first();
     if (!faculty) {
       await trx.rollback();
       return res.status(404).json({ success: false, message: "Faculty not found" });
     }
-    const actualDeptId = faculty.dept_id;
 
-    await trx('global_directory').where({ user_id: faculty.email, role: 'faculty' }).del();
-    await trx('global_assign').where({ faculty_id, dept_id: actualDeptId }).del();
-    await trx('global_student_feedback').where({ faculty_id, dept_id: actualDeptId }).del();
-    await trx('global_faculty_notes').where({ faculty_id, dept_id: actualDeptId }).del();
-    await trx('global_faculty').where({ faculty_id, dept_id: actualDeptId }).del();
-    
-    await logActivity(req, actualDeptId, 'DELETE', 'FACULTY', `Deleted faculty member ${faculty_id}`);
+    const actualDeptId = faculty.dept_id;
+    const upperDeptId = String(actualDeptId).trim().toUpperCase();
+
+    // Tenant Isolation: Department accounts cannot delete faculty from another department
+    if (req.session?.role === 'department' && req.session.dept_id) {
+      if (req.session.dept_id.toUpperCase() !== upperDeptId) {
+        await trx.rollback();
+        return res.status(403).json({ success: false, message: "Forbidden: Cannot delete faculty from another department" });
+      }
+    }
+
+    const profilePicUrl = faculty.profile_picture_url;
+    const facultyEmail = faculty.email;
+
+    // 1. Directory login credentials
+    if (facultyEmail) {
+      await trx('global_directory')
+        .where({ role: 'faculty' })
+        .whereRaw('UPPER(TRIM(user_id)) = ?', [facultyEmail.trim().toUpperCase()])
+        .del();
+    }
+
+    // 2. Course assignments
+    await trx('global_assign')
+      .whereRaw('UPPER(TRIM(faculty_id)) = ? AND UPPER(TRIM(dept_id)) = ?', [upperFacId, upperDeptId])
+      .del();
+
+    // 3. Raw student ratings & feedback
+    await trx('global_student_feedback')
+      .whereRaw('UPPER(TRIM(faculty_id)) = ? AND UPPER(TRIM(dept_id)) = ?', [upperFacId, upperDeptId])
+      .del();
+
+    // 4. Aggregated faculty scorecards (analytics & ratings)
+    await trx('global_faculty_scorecards')
+      .whereRaw('UPPER(TRIM(faculty_id)) = ? AND UPPER(TRIM(dept_id)) = ?', [upperFacId, upperDeptId])
+      .del()
+      .catch(() => {});
+
+    // 5. Faculty-specific student remarks
+    await trx('global_faculty_remarks')
+      .whereRaw('UPPER(TRIM(faculty_id)) = ? AND UPPER(TRIM(dept_id)) = ?', [upperFacId, upperDeptId])
+      .del()
+      .catch(() => {});
+
+    // 6. Section remarks and vector embeddings
+    await trx('global_section_remarks')
+      .whereRaw('UPPER(TRIM(faculty_id)) = ? AND UPPER(TRIM(dept_id)) = ?', [upperFacId, upperDeptId])
+      .del()
+      .catch(() => {});
+
+    // 7. Department HOD notes to faculty
+    await trx('global_faculty_notes')
+      .whereRaw('UPPER(TRIM(faculty_id)) = ? AND UPPER(TRIM(dept_id)) = ?', [upperFacId, upperDeptId])
+      .del();
+
+    // 8. Pending faculty registrations
+    await trx('global_pending_faculty_registrations')
+      .whereRaw('UPPER(TRIM(faculty_id)) = ? AND UPPER(TRIM(dept_id)) = ?', [upperFacId, upperDeptId])
+      .del()
+      .catch(() => {});
+
+    // 9. Primary faculty record
+    await trx('global_faculty')
+      .whereRaw('UPPER(TRIM(faculty_id)) = ? AND UPPER(TRIM(dept_id)) = ?', [upperFacId, upperDeptId])
+      .del();
+
+    await logActivity(req, actualDeptId, 'DELETE', 'FACULTY', `Deleted faculty member ${faculty.name || upperFacId} (${upperFacId})`);
 
     await trx.commit();
+
+    // Asynchronous Cloudinary asset cleanup (outside transaction so network latency doesn't block DB locks)
+    if (profilePicUrl) {
+      try {
+        const match = profilePicUrl.match(/faculty_profiles\/([^/?.]+)/);
+        if (match && process.env.CLOUDINARY_API_KEY) {
+          const publicId = `faculty_profiles/${match[1]}`;
+          await cloudinary.uploader.destroy(publicId);
+        }
+      } catch (cloudErr) {
+        console.warn("[Media Cleanup Notice] Cloudinary photo deletion warning:", cloudErr.message);
+      }
+    }
+
     res.json({ success: true, message: "Faculty deleted permanently" });
   } catch (err) {
     await trx.rollback();
+    console.error("Error deleting faculty:", err);
     res.status(500).json({ success: false, message: "Error deleting faculty" });
   }
 };

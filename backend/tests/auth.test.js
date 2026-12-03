@@ -31,4 +31,34 @@ describe('Auth API Endpoints', () => {
       expect(response.body.message).toBe('No active session');
     });
   });
+
+  describe('Strict Logout & Inactivity Audit Recording', () => {
+    it('should successfully process normal logout', async () => {
+      const res = await request(app)
+        .post('/auth/logout')
+        .send({ reason: 'MANUAL' });
+      
+      expect(res.status).toBe(200);
+      expect(res.body.success).toBe(true);
+      expect(res.body.message).toBe('Logged out');
+    });
+
+    it('should successfully process 24-minute inactivity timeout auto-logout', async () => {
+      const res = await request(app)
+        .post('/auth/logout')
+        .send({ reason: 'INACTIVITY_TIMEOUT_24M' });
+      
+      expect(res.status).toBe(200);
+      expect(res.body.success).toBe(true);
+      expect(res.body.message).toBe('Logged out');
+    });
+
+    it('should successfully process silent tab-close logout', async () => {
+      const res = await request(app)
+        .post('/auth/logout-silent')
+        .send({ reason: 'BROWSER_TAB_CLOSED' });
+      
+      expect(res.status).toBe(200);
+    });
+  });
 });

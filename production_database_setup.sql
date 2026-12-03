@@ -113,7 +113,15 @@ CREATE TABLE `global_sessions` (
   `dept_id` varchar(50) NOT NULL,
   `sem` tinyint(4) DEFAULT NULL,
   `section` enum('A','B','C','D','E','F','G','H') DEFAULT NULL,
-  `status` enum('active','ended') NOT NULL DEFAULT 'active',
+  `status` enum('active','inactive','archived','ended') NOT NULL DEFAULT 'active',
+  `is_archived` tinyint(1) NOT NULL DEFAULT 0,
+  `archived_at` datetime DEFAULT NULL,
+  `current_cycle` int(11) NOT NULL DEFAULT 1,
+  `total_cycles` int(11) NOT NULL DEFAULT 4,
+  `cycle_1_ended_at` datetime DEFAULT NULL,
+  `cycle_2_ended_at` datetime DEFAULT NULL,
+  `cycle_3_ended_at` datetime DEFAULT NULL,
+  `cycle_4_ended_at` datetime DEFAULT NULL,
   `created_at` datetime DEFAULT current_timestamp(),
   `ai_summary` text DEFAULT NULL,
   PRIMARY KEY (`session_id`,`dept_id`)
@@ -132,7 +140,7 @@ CREATE TABLE `global_feedback_questions` (
   UNIQUE KEY `question_id` (`question_id`)
 ) ENGINE=InnoDB AUTO_INCREMENT=31 DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci;
 
-insert into `global_feedback_questions` (`created_at`, `dept_id`, `question_heading`, `question_id`, `question_text`) values ('2026-08-13 14:57:45.000', 'CSE', 'Teaching Effectiveness', 1, 'Clarity & Effectiveness of Explanations'), ('2026-08-13 14:57:45.000', 'CSE', 'Teaching Effectiveness', 2, 'Depth of Subject Knowledge Demonstrated'), ('2026-08-13 14:57:45.000', 'CSE', 'Teaching Effectiveness', 3, 'Use of Relevant Examples & Applications'), ('2026-08-13 14:57:45.000', 'CSE', 'Teaching Effectiveness', 4, 'Ability to Maintain Student Interest & Engagement'), ('2026-08-13 14:57:45.000', 'CSE', 'Communication Skills', 5, 'Clarity & Articulation in Communication'), ('2026-08-13 14:57:45.000', 'CSE', 'Communication Skills', 6, 'Use of Simple & Understandable Language'), ('2026-08-13 14:57:45.000', 'CSE', 'Communication Skills', 7, 'Appropriate Pace of Delivery (Not Too Fast/Slow)'), ('2026-08-13 14:57:45.000', 'CSE', 'Communication Skills', 8, 'Encouragement for Student Participation & Interaction'), ('2026-08-13 14:57:45.000', 'CSE', 'Assessment and Feedback', 9, 'Fairness & Transparency in Evaluations'), ('2026-08-13 14:57:45.000', 'CSE', 'Assessment and Feedback', 10, 'Timely Announcement of Internal Assessment Marks'), ('2026-08-13 14:57:45.000', 'CSE', 'Assessment and Feedback', 11, 'Completion of Syllabus as Planned'), ('2026-08-13 14:57:45.000', 'CSE', 'Assessment and Feedback', 12, 'Constructive Feedback to Students through Evaluation'), ('2026-08-13 14:57:45.000', 'CSE', 'Availability and Support', 13, 'Availability during College Hours'), ('2026-08-13 14:57:45.000', 'CSE', 'Availability and Support', 14, 'Provision of Adequate Study Materials & Academic Resources'), ('2026-08-13 14:57:45.000', 'CSE', 'Availability and Support', 15, 'Willingness to Extend Additional Academic Support when Needed'), ('2026-09-11 21:49:53.000', 'ECE', 'Teaching Effectiveness', 16, 'Clarity & Effectiveness of Explanations'), ('2026-09-11 21:49:53.000', 'ECE', 'Teaching Effectiveness', 17, 'Depth of Subject Knowledge Demonstrated'), ('2026-09-11 21:49:53.000', 'ECE', 'Teaching Effectiveness', 18, 'Use of Relevant Examples & Applications'), ('2026-09-11 21:49:53.000', 'ECE', 'Teaching Effectiveness', 19, 'Ability to Maintain Student Interest & Engagement'), ('2026-09-11 21:49:53.000', 'ECE', 'Communication Skills', 20, 'Clarity & Articulation in Communication'), ('2026-09-11 21:49:53.000', 'ECE', 'Communication Skills', 21, 'Use of Simple & Understandable Language'), ('2026-09-11 21:49:53.000', 'ECE', 'Communication Skills', 22, 'Appropriate Pace of Delivery (Not Too Fast/Slow)'), ('2026-09-11 21:49:53.000', 'ECE', 'Communication Skills', 23, 'Encouragement for Student Participation & Interaction'), ('2026-09-11 21:49:53.000', 'ECE', 'Assessment and Feedback', 24, 'Fairness & Transparency in Evaluations'), ('2026-09-11 21:49:53.000', 'ECE', 'Assessment and Feedback', 25, 'Timely Announcement of Internal Assessment Marks'), ('2026-09-11 21:49:53.000', 'ECE', 'Assessment and Feedback', 26, 'Completion of Syllabus as Planned'), ('2026-09-11 21:49:53.000', 'ECE', 'Assessment and Feedback', 27, 'Constructive Feedback to Students through Evaluation'), ('2026-09-11 21:49:53.000', 'ECE', 'Availability and Support', 28, 'Availability during College Hours'), ('2026-09-11 21:49:53.000', 'ECE', 'Availability and Support', 29, 'Provision of Adequate Study Materials & Academic Resources'), ('2026-09-11 21:49:53.000', 'ECE', 'Availability and Support', 30, 'Willingness to Extend Additional Academic Support when Needed');
+insert into `global_feedback_questions` (`created_at`, `dept_id`, `question_heading`, `question_id`, `question_text`) values ('2026-08-13 14:57:45.000', 'CSE', 'Teaching Effectiveness', 1, 'Clarity & Effectiveness of Explanations'), ('2026-08-13 14:57:45.000', 'CSE', 'Teaching Effectiveness', 2, 'Depth of Subject Knowledge Demonstrated'), ('2026-08-13 14:57:45.000', 'CSE', 'Teaching Effectiveness', 3, 'Use of Relevant Examples & Applications'), ('2026-08-13 14:57:45.000', 'CSE', 'Teaching Effectiveness', 4, 'Ability to Maintain Student Interest & Engagement'), ('2026-08-13 14:57:45.000', 'CSE', 'Communication Skills', 5, 'Clarity & Articulation in Communication'), ('2026-08-13 14:57:45.000', 'CSE', 'Communication Skills', 6, 'Use of Simple & Understandable Language'), ('2026-08-13 14:57:45.000', 'CSE', 'Communication Skills', 7, 'Appropriate Pace of Delivery (Not Too Fast/Slow)'), ('2026-08-13 14:57:45.000', 'CSE', 'Communication Skills', 8, 'Encouragement for Student Participation & Interaction'), ('2026-08-13 14:57:45.000', 'CSE', 'Assessment and Feedback', 9, 'Fairness & Transparency in Evaluations'), ('2026-08-13 14:57:45.000', 'CSE', 'Assessment and Feedback', 10, 'Timely Announcement of Internal Assessment Marks'), ('2026-08-13 14:57:45.000', 'CSE', 'Assessment and Feedback', 11, 'Completion of Syllabus as Planned'), ('2026-08-13 14:57:45.000', 'CSE', 'Assessment and Feedback', 12, 'Constructive Feedback to Students through Evaluation'), ('2026-08-13 14:57:45.000', 'CSE', 'Availability and Support', 13, 'Availability during College Hours'), ('2026-08-13 14:57:45.000', 'CSE', 'Availability and Support', 14, 'Provision of Adequate Study Materials & Academic Resources'), ('2026-08-13 14:57:45.000', 'CSE', 'Availability and Support', 15, 'Willingness to Extend Additional Academic Support when Needed');
 
 DROP TABLE IF EXISTS global_student_feedback;
 CREATE TABLE `global_student_feedback` (
@@ -143,10 +151,14 @@ CREATE TABLE `global_student_feedback` (
   `question_id` int(11) DEFAULT NULL,
   `rating` tinyint(4) DEFAULT NULL,
   `session_id` varchar(50) NOT NULL,
+  `cycle_number` int(11) NOT NULL DEFAULT 1,
   `is_genuine` tinyint(1) DEFAULT 1,
+  `submission_id` varchar(64) DEFAULT NULL,
   `created_at` timestamp NOT NULL DEFAULT current_timestamp(),
   PRIMARY KEY (`id`),
   KEY `idx_analytics` (`session_id`,`faculty_id`,`course_id`,`rating`),
+  KEY `idx_feedback_submission_id` (`submission_id`),
+  KEY `idx_feedback_cycle` (`session_id`,`cycle_number`,`faculty_id`),
   KEY `fk_fb_faculty` (`faculty_id`,`dept_id`),
   KEY `fk_fb_session` (`session_id`,`dept_id`),
   KEY `fk_gsf_course_99` (`course_id`),
@@ -158,11 +170,48 @@ CREATE TABLE `global_student_feedback` (
   CONSTRAINT `fk_gsf_question_99` FOREIGN KEY (`question_id`, `dept_id`) REFERENCES `global_feedback_questions` (`question_id`, `dept_id`) ON DELETE CASCADE
 ) ENGINE=InnoDB AUTO_INCREMENT=151 DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci;
 
+DROP TABLE IF EXISTS global_faculty_scorecards;
+CREATE TABLE `global_faculty_scorecards` (
+  `dept_id` varchar(50) NOT NULL,
+  `faculty_id` varchar(50) NOT NULL,
+  `course_id` varchar(50) NOT NULL,
+  `session_id` varchar(50) NOT NULL,
+  `cycle_number` int(11) NOT NULL DEFAULT 1,
+  `total_score_sum` int(11) NOT NULL DEFAULT 0,
+  `ratings_count` int(11) NOT NULL DEFAULT 0,
+  `genuine_count` int(11) NOT NULL DEFAULT 0,
+  `excellent_count` int(11) NOT NULL DEFAULT 0,
+  `good_count` int(11) NOT NULL DEFAULT 0,
+  `average_count` int(11) NOT NULL DEFAULT 0,
+  `poor_count` int(11) NOT NULL DEFAULT 0,
+  `raw_score_sum` int(11) NOT NULL DEFAULT 0,
+  `raw_ratings_count` int(11) NOT NULL DEFAULT 0,
+  PRIMARY KEY (`dept_id`,`faculty_id`,`course_id`,`session_id`,`cycle_number`),
+  KEY `idx_scorecards_dept_session` (`dept_id`,`session_id`),
+  KEY `idx_scorecards_cycle` (`session_id`,`cycle_number`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci;
+
+DROP TABLE IF EXISTS global_student_cycle_submissions;
+CREATE TABLE `global_student_cycle_submissions` (
+  `id` int(10) unsigned NOT NULL AUTO_INCREMENT,
+  `session_id` varchar(50) NOT NULL,
+  `dept_id` varchar(50) NOT NULL,
+  `student_usn` varchar(50) NOT NULL,
+  `cycle_number` int(11) NOT NULL DEFAULT 1,
+  `submission_id` varchar(64) NOT NULL,
+  `submitted_at` timestamp NOT NULL DEFAULT current_timestamp(),
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `uq_student_cycle_submission` (`session_id`,`student_usn`,`cycle_number`),
+  KEY `idx_session_cycle_submissions` (`session_id`,`cycle_number`),
+  KEY `idx_student_submissions_usn` (`student_usn`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci;
+
 DROP TABLE IF EXISTS global_session_remarks;
 CREATE TABLE `global_session_remarks` (
   `remark_id` int(11) NOT NULL AUTO_INCREMENT,
   `session_id` varchar(50) NOT NULL,
   `dept_id` varchar(50) NOT NULL,
+  `cycle_number` int(11) NOT NULL DEFAULT 1,
   `remark_text` text NOT NULL,
   `sentiment_score` decimal(5,2) DEFAULT NULL,
   `created_at` timestamp NOT NULL DEFAULT current_timestamp(),
@@ -178,6 +227,7 @@ CREATE TABLE `global_faculty_remarks` (
   `dept_id` varchar(50) NOT NULL,
   `faculty_id` varchar(50) NOT NULL,
   `course_id` varchar(50) NOT NULL,
+  `cycle_number` int(11) NOT NULL DEFAULT 1,
   `remark_text` text NOT NULL,
   `sentiment_score` decimal(5,2) DEFAULT NULL,
   `created_at` timestamp NOT NULL DEFAULT current_timestamp(),
@@ -194,6 +244,7 @@ CREATE TABLE `global_section_remarks` (
   `faculty_id` varchar(50) NOT NULL,
   `course_id` varchar(50) NOT NULL,
   `section_heading` varchar(255) NOT NULL,
+  `cycle_number` int(11) NOT NULL DEFAULT 1,
   `remark_text` text NOT NULL,
   `created_at` timestamp NOT NULL DEFAULT current_timestamp(),
   PRIMARY KEY (`id`),
@@ -256,6 +307,72 @@ CREATE TABLE `global_used_tokens` (
   `token` varchar(100) NOT NULL,
   `created_at` timestamp NOT NULL DEFAULT current_timestamp(),
   PRIMARY KEY (`token`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci;
+
+DROP TABLE IF EXISTS global_submission_deadletter;
+CREATE TABLE `global_submission_deadletter` (
+  `id` int(11) NOT NULL AUTO_INCREMENT,
+  `dept_id` varchar(50) NOT NULL,
+  `session_id` varchar(50) NOT NULL,
+  `payload` longtext NOT NULL,
+  `error_message` text DEFAULT NULL,
+  `retry_count` int(11) DEFAULT 0,
+  `status` enum('pending','redriven','discarded') DEFAULT 'pending',
+  `created_at` timestamp NOT NULL DEFAULT current_timestamp(),
+  `updated_at` timestamp NOT NULL DEFAULT current_timestamp() ON UPDATE current_timestamp(),
+  PRIMARY KEY (`id`),
+  KEY `idx_deadletter_status` (`status`,`created_at`),
+  KEY `idx_deadletter_session` (`session_id`,`dept_id`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci;
+
+DROP TABLE IF EXISTS global_student_cycle_tracking;
+CREATE TABLE `global_student_cycle_tracking` (
+  `id` int(10) unsigned NOT NULL AUTO_INCREMENT,
+  `session_id` varchar(50) NOT NULL,
+  `dept_id` varchar(50) NOT NULL,
+  `student_usn` varchar(50) NOT NULL,
+  `cycle_number` int(11) NOT NULL DEFAULT 1,
+  `status` enum('missing','pending','done') DEFAULT 'missing',
+  `first_login_at` timestamp NULL DEFAULT NULL,
+  `completed_at` timestamp NULL DEFAULT NULL,
+  `created_at` timestamp NOT NULL DEFAULT current_timestamp(),
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `idx_session_student_cycle` (`session_id`,`student_usn`,`cycle_number`),
+  KEY `idx_track_session_cycle` (`session_id`,`cycle_number`),
+  KEY `idx_track_student` (`student_usn`),
+  KEY `idx_track_status` (`session_id`,`cycle_number`,`status`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci;
+
+DROP TABLE IF EXISTS global_session_cycle_checkpoints;
+CREATE TABLE `global_session_cycle_checkpoints` (
+  `checkpoint_id` int(10) unsigned NOT NULL AUTO_INCREMENT,
+  `session_id` varchar(50) NOT NULL,
+  `dept_id` varchar(50) NOT NULL,
+  `from_cycle` int(11) NOT NULL,
+  `to_cycle` int(11) NOT NULL,
+  `turnout_at_advance` varchar(20) DEFAULT NULL,
+  `snapshot_payload` longtext DEFAULT NULL,
+  `created_at` timestamp NOT NULL DEFAULT current_timestamp(),
+  `reverted_at` timestamp NULL DEFAULT NULL,
+  `reverted_by` varchar(64) DEFAULT NULL,
+  PRIMARY KEY (`checkpoint_id`),
+  KEY `idx_checkpoints_session` (`session_id`,`to_cycle`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci;
+
+DROP TABLE IF EXISTS global_shelved_cycle_submissions;
+CREATE TABLE `global_shelved_cycle_submissions` (
+  `shelf_id` int(10) unsigned NOT NULL AUTO_INCREMENT,
+  `session_id` varchar(50) NOT NULL,
+  `dept_id` varchar(50) NOT NULL,
+  `cycle_number` int(11) NOT NULL,
+  `student_usn` varchar(50) NOT NULL,
+  `submission_id` varchar(64) DEFAULT NULL,
+  `raw_feedback_payload` longtext NOT NULL,
+  `shelved_at` timestamp NOT NULL DEFAULT current_timestamp(),
+  `reintegrated_at` timestamp NULL DEFAULT NULL,
+  PRIMARY KEY (`shelf_id`),
+  KEY `idx_shelved_session_cycle` (`session_id`,`cycle_number`),
+  KEY `idx_shelved_usn` (`student_usn`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci;
 
 SET FOREIGN_KEY_CHECKS = 1;

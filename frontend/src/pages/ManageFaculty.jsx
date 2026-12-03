@@ -284,7 +284,7 @@ export default function ManageFaculty() {
                     </div>
                     <div>
                       <div style={{ fontSize: "11px", color: "var(--text-secondary)", marginBottom: "4px" }}>Subjects</div>
-                      <div style={{ fontSize: "14px", fontWeight: "700", color: "var(--text-primary)" }}>{f.totalSubjects || 0}</div>
+                      <div style={{ fontSize: "14px", fontWeight: "700", color: "var(--text-primary)" }}>{parseInt(f.totalSubjects, 10) || 0}</div>
                     </div>
                   </div>
                 </div>

@@ -23,18 +23,28 @@ const getStudentSubjects = async (req, res) => {
   const { session_id } = req.params;
   try {
     const session = await db('global_sessions').where({ session_id }).first();
-    if (!session) return res.json([]);
+    if (!session || session.status !== 'active' || session.is_archived) {
+      return res.status(410).json({ 
+        error: "SESSION_EXPIRED", 
+        message: "This feedback session has expired or is currently closed by the department." 
+      });
+    }
 
     const { sem, section, dept_id } = session;
 
     const result = await db('global_assign as a')
       .join('global_course as c', function() {
-        this.on('a.course_code', '=', 'c.course_code').andOn('a.dept_id', '=', 'c.dept_id');
+        this.on(db.raw('UPPER(TRIM(a.course_code)) = UPPER(TRIM(c.course_code))'))
+          .andOn(db.raw('UPPER(TRIM(a.dept_id)) = UPPER(TRIM(c.dept_id))'));
       })
       .join('global_faculty as f', function() {
-        this.on('a.faculty_id', '=', 'f.faculty_id').andOn('a.dept_id', '=', 'f.dept_id');
+        this.on(db.raw('UPPER(TRIM(a.faculty_id)) = UPPER(TRIM(f.faculty_id))'))
+          .andOn(db.raw('UPPER(TRIM(a.dept_id)) = UPPER(TRIM(f.dept_id))'));
       })
-      .where({ 'a.sem': sem, 'a.section': section, 'a.dept_id': dept_id })
+      .whereRaw('a.sem = ? AND UPPER(TRIM(a.section)) = UPPER(TRIM(?)) AND UPPER(TRIM(a.dept_id)) = UPPER(TRIM(?))', [sem, section, dept_id])
+      .andWhere(function() {
+        this.whereNull('f.is_active').orWhere('f.is_active', 1);
+      })
       .select(
         'c.course_name',
         'c.course_code as course_id',
@@ -54,6 +64,8 @@ const getStudentSubjects = async (req, res) => {
       }
     }
 
+    res.setHeader('X-Session-Cycle', session.current_cycle || 1);
+    res.setHeader('X-Session-Total-Cycles', session.total_cycles || 4);
     res.json(result);
   } catch (err) {
     console.error("Error fetching subjects:", err);
@@ -65,7 +77,8 @@ const getStudentSubjects = async (req, res) => {
 // Submit Feedback API
 //=========================================================
 const submitFeedback = async (req, res) => {
-  const { role, usn, session_id: student_session_id, dept_id } = req.session || {};
+  const auth = req.session?.usn ? req.session : (req.studentAuth || {});
+  const { role, usn, session_id: student_session_id, dept_id } = auth;
   
   if (role !== 'student' || !usn) {
     return res.status(401).json({ error: "Not logged in" });
@@ -77,6 +90,12 @@ const submitFeedback = async (req, res) => {
     return res.status(400).json({ error: "Missing required data" });
   }
 
+  if (facultyList.length === 0) {
+    return res.status(400).json({ 
+      error: "No faculty evaluations provided. Submission cannot proceed for a session without assigned instructors." 
+    });
+  }
+
   // Strict BOLA Defense: Verify client-supplied session_id matches student's authenticated session
   if (student_session_id && String(session_id).trim() !== String(student_session_id).trim()) {
     return res.status(403).json({ error: "Forbidden: Cross-session submission prohibited" });
@@ -85,6 +104,15 @@ const submitFeedback = async (req, res) => {
   const effectiveSessionId = student_session_id || session_id;
   const verifiedSessionId = effectiveSessionId;
   const student = { usn, session_id: verifiedSessionId, dept_id };
+
+  // Fail-Fast: Enforce session status active check BEFORE variance or dwell timer calculations
+  const sessionRecord = await db('global_sessions').where({ session_id: effectiveSessionId }).first();
+  if (!sessionRecord || sessionRecord.status !== 'active' || sessionRecord.is_archived) {
+    return res.status(410).json({ 
+      error: "SESSION_EXPIRED", 
+      message: "This feedback session has expired or is currently closed by the department." 
+    });
+  }
 
   const submission_attempt = Number(req.body.submission_attempt || 1);
   const justification_remark = req.body.justification_remark ? String(req.body.justification_remark).trim() : "";
@@ -141,8 +169,7 @@ const submitFeedback = async (req, res) => {
   }
   
   // Enforce department-configured minimum dwell time (if > 0)
-  const sessionRecord = await db('global_sessions').where({ session_id: effectiveSessionId }).first();
-  const deptRecord = sessionRecord ? await db('department').where({ dept_id: sessionRecord.dept_id }).first() : null;
+  const deptRecord = await db('department').where({ dept_id: sessionRecord.dept_id }).first();
   const minTimeSec = deptRecord?.feedback_min_time_sec != null ? Number(deptRecord.feedback_min_time_sec) : 300;
 
   if (minTimeSec > 0) {
@@ -177,15 +204,60 @@ const submitFeedback = async (req, res) => {
     }
 
     const dept_id = student.dept_id;
+    const currentCycle = sessionRecord.current_cycle || 1;
+
+    // Check if student already submitted for this specific cycle in global_student_cycle_submissions
+    const alreadySubmittedCycle = await db('global_student_cycle_submissions')
+      .where({ session_id: verifiedSessionId, student_usn: student.usn, cycle_number: currentCycle })
+      .first();
+
+    if (alreadySubmittedCycle) {
+      return res.status(409).json({ 
+        error: "CYCLE_ALREADY_SUBMITTED", 
+        message: `You have already submitted your feedback evaluation for Cycle ${currentCycle}.` 
+      });
+    }
 
     // 3. MICRO-SYNCHRONOUS LOCK: Update student status instantly without SELECT FOR UPDATE
     const updateResult = await db('global_students')
-      .where({ usn: student.usn, dept_id, feedback_given: 'pending' })
+      .where({ usn: student.usn, dept_id })
+      .whereIn('feedback_given', ['pending', 'missing'])
       .update({ session_id: verifiedSessionId, feedback_given: 'done' });
 
-    if (updateResult === 0) {
-      // Either student not found, or they already submitted
-      return res.status(403).json({ error: "Feedback already submitted or student not found" });
+    if (updateResult === 0 && !alreadySubmittedCycle) {
+      // Still ensure status is updated to 'done' for this session
+      await db('global_students')
+        .where({ usn: student.usn, dept_id })
+        .update({ session_id: verifiedSessionId, feedback_given: 'done' });
+    }
+
+    // Update or insert into global_student_cycle_tracking for this cycle
+    await db('global_student_cycle_tracking')
+      .insert({
+        session_id: verifiedSessionId,
+        dept_id,
+        student_usn: student.usn,
+        cycle_number: currentCycle,
+        status: 'done',
+        completed_at: db.fn.now()
+      })
+      .onConflict(['session_id', 'student_usn', 'cycle_number'])
+      .merge({
+        status: 'done',
+        completed_at: db.fn.now()
+      })
+      .catch(e => console.warn('Tracking submission update notice:', e.message));
+
+    // Real-time notification for participation tracking
+    const socketIo = req.app?.get('io');
+    if (socketIo) {
+      socketIo.emit("STUDENT_PARTICIPATION_UPDATED", {
+        session_id: verifiedSessionId,
+        dept_id,
+        student_usn: student.usn,
+        cycle_number: currentCycle,
+        status: 'done'
+      });
     }
 
     const ratingsToInsert = [];
@@ -227,11 +299,13 @@ const submitFeedback = async (req, res) => {
           question_id: qId,
           rating, 
           session_id, 
+          cycle_number: currentCycle,
           dept_id, 
           is_genuine: isGenuine,
           integrity_status,
           submission_attempt,
-          justification_remark: justification_remark || null
+          justification_remark: justification_remark || null,
+          submission_id: String(idempotency_key).trim()
         });
 
         rawSum += rating;
@@ -249,6 +323,7 @@ const submitFeedback = async (req, res) => {
         faculty_id: faculty.faculty_id, 
         course_id: faculty.course_id, 
         session_id,
+        cycle_number: currentCycle,
         sum, 
         count: questionIds.length, 
         genuineCount, 
@@ -263,7 +338,7 @@ const submitFeedback = async (req, res) => {
       if (faculty.remark && typeof faculty.remark === 'string' && faculty.remark.trim() !== "") {
         facultyRemarksToInsert.push({
           session_id, dept_id, faculty_id: faculty.faculty_id,
-          course_id: faculty.course_id, remark_text: faculty.remark.trim()
+          course_id: faculty.course_id, cycle_number: currentCycle, remark_text: faculty.remark.trim()
         });
       }
 
@@ -272,7 +347,7 @@ const submitFeedback = async (req, res) => {
           if (remark_text && typeof remark_text === 'string' && remark_text.trim() !== "") {
             sectionRemarksToInsert.push({
               session_id, dept_id, faculty_id: faculty.faculty_id,
-              course_id: faculty.course_id, section_heading, remark_text: remark_text.trim()
+              course_id: faculty.course_id, section_heading, cycle_number: currentCycle, remark_text: remark_text.trim()
             });
           }
         }
@@ -281,21 +356,24 @@ const submitFeedback = async (req, res) => {
 
     // 4. INSTANT RESPONSE: Unblock the student's UI completely. 
     // Secure terminal cleanup: Immediately destroy student session and clear session cookie
-    if (req.session) {
+    if (typeof req.session?.destroy === 'function') {
       req.session.destroy((destroyErr) => {
         if (destroyErr) console.error("Session destroy error on feedback submit:", destroyErr);
-        res.clearCookie('connect.sid');
-        res.json({ message: "Feedback submitted successfully" });
+        if (typeof res.clearCookie === 'function') res.clearCookie('connect.sid');
+        res.json({ message: "Feedback submitted successfully", cycle_number: currentCycle });
       });
     } else {
-      res.clearCookie('connect.sid');
-      res.json({ message: "Feedback submitted successfully" });
+      if (typeof res.clearCookie === 'function') res.clearCookie('connect.sid');
+      res.json({ message: "Feedback submitted successfully", cycle_number: currentCycle });
     }
 
     // 5. ASYNCHRONOUS MICRO-BATCH QUEUE WORKER
     submissionQueue.enqueue({
       dept_id,
       session_id: verifiedSessionId,
+      student_usn: student.usn,
+      cycle_number: currentCycle,
+      submission_id: String(idempotency_key).trim(),
       ratingsToInsert,
       facultyRemarksToInsert,
       sectionRemarksToInsert,
@@ -355,7 +433,12 @@ const getStudentQuestions = async (req, res) => {
 
   try {
     const session = await db('global_sessions').where({ session_id }).first();
-    if (!session) return res.status(404).json({ error: "Session not found" });
+    if (!session || session.status !== 'active' || session.is_archived) {
+      return res.status(410).json({ 
+        error: "SESSION_EXPIRED", 
+        message: "This feedback session has expired or is currently closed by the department." 
+      });
+    }
 
     const rows = await db('global_feedback_questions')
       .whereRaw('UPPER(dept_id) = ?', [session.dept_id.toUpperCase()])
@@ -364,6 +447,8 @@ const getStudentQuestions = async (req, res) => {
     // Store in RAM for 10 minutes (600 seconds)
     cacheService.set(cacheKey, rows, 600);
     res.setHeader('X-Cache-Status', 'MISS');
+    res.setHeader('X-Session-Cycle', session.current_cycle || 1);
+    res.setHeader('X-Session-Total-Cycles', session.total_cycles || 4);
     res.json(rows);
   } catch (err) {
     console.error("Error fetching student questions:", err);
@@ -375,12 +460,28 @@ const addQuestion = async (req, res) => {
   const { question_text, question_heading = "General Feedback" } = req.body;
   let dept_id = req.body.dept_id || req.session.dept_id || req.query.dept_id;
   if (dept_id) dept_id = dept_id.toUpperCase();
-  if (!question_text) return res.status(400).json({ error: "Question text required" });
+  if (!question_text || !String(question_text).trim()) return res.status(400).json({ error: "Question text required" });
   if (!dept_id) return res.status(400).json({ error: "Department ID required" });
 
+  const cleanText = String(question_text).trim();
+  const cleanHeading = String(question_heading || "General Feedback").trim();
+
   try {
+    // Deduplication check: check if question already exists in this department
+    const existing = await db('global_feedback_questions')
+      .whereRaw('UPPER(dept_id) = ? AND UPPER(TRIM(question_text)) = ?', [dept_id, cleanText.toUpperCase()])
+      .first();
+
+    if (existing) {
+      return res.status(409).json({ 
+        error: "Question already exists", 
+        message: "An identical question already exists in this department.",
+        question_id: existing.question_id 
+      });
+    }
+
     const [id] = await db('global_feedback_questions').insert({
-      question_text, question_heading, dept_id
+      question_text: cleanText, question_heading: cleanHeading, dept_id
     });
     // Invalidate questions cache across all departments & active sessions
     cacheService.delPattern('questions:*');
@@ -409,28 +510,45 @@ const bulkUploadQuestions = async (req, res) => {
   }
 
   try {
+    // Pre-load existing questions for department to deduplicate in O(1)
+    const existingQuestions = await db('global_feedback_questions')
+      .whereRaw('UPPER(dept_id) = ?', [dept_id])
+      .select('question_text');
+    const existingSet = new Set(existingQuestions.map(q => (q.question_text || '').trim().toUpperCase()));
+
     let insertedCount = 0;
+    let skippedCount = 0;
     for (const q of questions) {
       const text = typeof q === "string" ? q : (q.question_text || q.question || q.text);
       const heading = typeof q === "string" ? "General Feedback" : (q.question_heading || q.heading || "General Feedback");
-      if (text && String(text).trim()) {
+      const cleanText = String(text || '').trim();
+      const cleanHeading = String(heading || 'General Feedback').trim();
+
+      if (cleanText) {
+        const key = cleanText.toUpperCase();
+        if (existingSet.has(key)) {
+          skippedCount++;
+          continue;
+        }
+
         await db('global_feedback_questions').insert({ 
-          question_text: String(text).trim(), 
-          question_heading: String(heading).trim(), 
+          question_text: cleanText, 
+          question_heading: cleanHeading, 
           dept_id 
         });
+        existingSet.add(key);
         insertedCount++;
       }
     }
     
     if (req.session?.role === 'department') {
-      await logActivity(req, dept_id, 'UPLOAD', 'QUESTION', `Bulk uploaded ${insertedCount} feedback questions`);
+      await logActivity(req, dept_id, 'UPLOAD', 'QUESTION', `Bulk uploaded ${insertedCount} questions (${skippedCount} duplicates skipped)`);
     }
 
     // Invalidate questions cache across all departments & active sessions
     cacheService.delPattern('questions:*');
 
-    res.json({ message: "Bulk upload successful", inserted: insertedCount });
+    res.json({ message: "Bulk upload successful", inserted: insertedCount, skipped: skippedCount });
   } catch (err) {
     console.error("Bulk Question Upload Error:", err);
     res.status(500).json({ error: "Failed to upload questions", details: err.message });
@@ -502,16 +620,30 @@ const getSubjectsWithAvg = async (req, res) => {
 
 const getQuestionsAvg = async (req, res) => {
   const { faculty_id, course_id } = req.params;
+  const { sem, section } = req.query;
   const dept_id = req.session.dept_id || req.query.dept_id;
   try {
     let q = db('global_student_feedback as f')
       .join('global_feedback_questions as q', function() {
-        this.on('f.question_id', '=', 'q.question_id').andOn('f.dept_id', '=', 'q.dept_id');
+        this.on(db.raw('f.question_id = q.question_id'))
+          .andOn(db.raw('UPPER(TRIM(f.dept_id)) = UPPER(TRIM(q.dept_id))'));
       })
-      .where({ 'f.faculty_id': faculty_id, 'f.course_id': course_id, 'f.is_genuine': true });
+      .whereRaw('UPPER(TRIM(f.faculty_id)) = ? AND UPPER(TRIM(f.course_id)) = ? AND f.is_genuine = 1', [
+        String(faculty_id).trim().toUpperCase(),
+        String(course_id).trim().toUpperCase()
+      ]);
 
     if (dept_id) {
-      q = q.andWhere({ 'f.dept_id': dept_id });
+      q = q.andWhereRaw('UPPER(TRIM(f.dept_id)) = ?', [String(dept_id).trim().toUpperCase()]);
+    }
+
+    if (sem && section) {
+      q = q.join('global_sessions as s', function() {
+        this.on('f.session_id', '=', 's.session_id')
+          .andOn(db.raw('UPPER(TRIM(f.dept_id)) = UPPER(TRIM(s.dept_id))'));
+      })
+      .where('s.sem', Number(sem))
+      .whereRaw('UPPER(TRIM(s.section)) = ?', [String(section).trim().toUpperCase()]);
     }
 
     const rows = await q
@@ -520,6 +652,7 @@ const getQuestionsAvg = async (req, res) => {
       .orderBy('f.question_id');
     res.json(rows);
   } catch (err) {
+    console.error("Error in getQuestionsAvg:", err);
     res.status(500).json({ error: "Server error" });
   }
 };
@@ -545,6 +678,72 @@ const getFeedbackTiming = async (req, res) => {
   }
 };
 
+//=========================================================
+// Record Student Consent & Acknowledge Anonymity Modal
+// Transitions status: missing -> pending (gated turnout)
+//=========================================================
+const recordConsent = async (req, res) => {
+  const auth = req.session?.usn ? req.session : (req.studentAuth || {});
+  const { role, usn, session_id: student_session_id, dept_id } = auth;
+
+  if (role !== 'student' || !usn) {
+    return res.status(401).json({ error: "Active student session required" });
+  }
+
+  const session_id = req.body?.session_id || student_session_id;
+
+  try {
+    // Only update if not already 'done'
+    const updated = await db('global_students')
+      .where({ usn, dept_id })
+      .andWhere(function() {
+        if (session_id) {
+          this.where({ session_id }).orWhereNull('session_id');
+        }
+      })
+      .whereNot({ feedback_given: 'done' })
+      .update({
+        session_id: session_id || student_session_id,
+        feedback_given: 'pending'
+      });
+
+    // Also update global_student_cycle_tracking for the active cycle
+    const targetSessionId = session_id || student_session_id;
+    let targetCycle = 1;
+    if (targetSessionId) {
+      const sess = await db('global_sessions').where({ session_id: targetSessionId }).select('current_cycle').first();
+      if (sess?.current_cycle) targetCycle = sess.current_cycle;
+      
+      await db('global_student_cycle_tracking')
+        .where({ session_id: targetSessionId, student_usn: usn, cycle_number: targetCycle })
+        .whereNot({ status: 'done' })
+        .update({
+          status: 'pending',
+          first_login_at: db.fn.now()
+        })
+        .catch(() => {});
+    }
+
+    // Real-time notification to department and admin dashboards
+    const io = req.app.get('io');
+    if (io) {
+      io.emit("NEW_FEEDBACK_RECEIVED", { dept_id, session_id: targetSessionId });
+      io.emit("STUDENT_PARTICIPATION_UPDATED", {
+        session_id: targetSessionId,
+        dept_id,
+        student_usn: usn,
+        cycle_number: targetCycle,
+        status: 'pending'
+      });
+    }
+
+    return res.json({ success: true, updated: updated > 0 });
+  } catch (err) {
+    console.error("Record consent error:", err);
+    return res.status(500).json({ error: "Failed to record consent" });
+  }
+};
+
 module.exports = {
   generateToken,
   getStudentSubjects,
@@ -557,5 +756,6 @@ module.exports = {
   deleteQuestion,
   getSubjectsWithAvg,
   getQuestionsAvg,
-  getFeedbackTiming
+  getFeedbackTiming,
+  recordConsent
 };

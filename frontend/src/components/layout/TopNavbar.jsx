@@ -11,7 +11,7 @@ import DepartmentAvatar from "../ui/DepartmentAvatar";
 export default function TopNavbar({ dept_id }) {
   const navigate = useNavigate();
   const searchRef = useRef(null);
-  const { user } = useAuth();
+  const { user, logout } = useAuth();
   const { 
     globalSearchQuery, setGlobalSearchQuery, 
     showSearchDropdown, setShowSearchDropdown, 
@@ -259,10 +259,10 @@ export default function TopNavbar({ dept_id }) {
                 <button
                   onClick={async () => {
                     try {
-                      await apiClient.post("/logout");
-                      window.location.href = "/";
+                      await logout();
+                      navigate("/");
                     } catch {
-                      window.location.href = "/";
+                      navigate("/");
                     }
                   }}
                   style={{

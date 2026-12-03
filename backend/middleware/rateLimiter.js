@@ -1,17 +1,89 @@
 const { rateLimit, ipKeyGenerator } = require('express-rate-limit');
 const { logSecurityAlert } = require('../utils/logger');
+const { verifyStudentToken } = require('../utils/studentToken');
 
 const createRateLimitHandler = (message, reason) => (req, res, next, options) => {
   logSecurityAlert(req, 'SECURITY', 'RATE_LIMIT_EXCEEDED', reason || (typeof message === 'string' ? message : JSON.stringify(message)), 'FAILED');
   res.status(options.statusCode).json(typeof message === 'string' ? { success: false, message } : message);
 };
 
+/**
+ * Identity extraction hierarchy for rate limiting:
+ * 1. Cookie session: req.session.usn
+ * 2. Token hydration: req.studentAuth.usn
+ * 3. Ephemeral bearer token: X-Session-Token or Authorization: Bearer <token>
+ * 4. Privileged session credentials: faculty_id, dept_id, username
+ */
+const extractUserIdentifier = (req) => {
+  if (!req) return null;
+
+  // 1. Session USN (Cookie student)
+  if (req.session?.usn && typeof req.session.usn === 'string') {
+    const clean = req.session.usn.trim().toUpperCase().replace(/[^A-Z0-9]/g, '');
+    if (clean) return `STUDENT_${clean}`;
+  }
+
+  // 2. Hydrated student auth (from tokenAuthMiddleware)
+  if (req.studentAuth?.usn && typeof req.studentAuth.usn === 'string') {
+    const clean = req.studentAuth.usn.trim().toUpperCase().replace(/[^A-Z0-9]/g, '');
+    if (clean) return `STUDENT_${clean}`;
+  }
+
+  // 3. Direct header token inspection (safeguard if middleware order changes or direct token request)
+  const rawHeader = req.headers?.['x-session-token'] || req.headers?.['authorization'];
+  if (rawHeader) {
+    const token = typeof rawHeader === 'string' && rawHeader.startsWith('Bearer ')
+      ? rawHeader.slice(7).trim()
+      : String(rawHeader).trim();
+    if (token) {
+      try {
+        const studentData = verifyStudentToken(token);
+        if (studentData?.usn && typeof studentData.usn === 'string') {
+          const clean = studentData.usn.trim().toUpperCase().replace(/[^A-Z0-9]/g, '');
+          if (clean) return `STUDENT_${clean}`;
+        }
+      } catch {
+        // Ignore token parse error
+      }
+    }
+  }
+
+  // 4. Privileged account identifiers
+  if (req.session?.faculty_id) {
+    return `FACULTY_${String(req.session.faculty_id).trim().toUpperCase()}`;
+  }
+  if (req.session?.dept_id && req.session?.role === 'department') {
+    return `DEPT_${String(req.session.dept_id).trim().toUpperCase()}`;
+  }
+  if (req.session?.username) {
+    return `USER_${String(req.session.username).trim().toUpperCase()}`;
+  }
+
+  return null;
+};
+
 // 1. General API Rate Limiter
-// Prevents basic abuse of general GET endpoints
+// Prevents basic abuse of general GET endpoints while safeguarding high-density campus NAT gateways
 const apiLimiter = rateLimit({
   windowMs: 15 * 60 * 1000, // 15 minutes
-  max: 1000, 
-  message: { error: "Too many requests, please try again later." }
+  max: (req) => {
+    const userId = extractUserIdentifier(req);
+    if (userId) return 500; // 500 requests per 15 min per active logged-in user
+    return process.env.NODE_ENV === 'production' ? 5000 : 10000; // 5,000 requests per 15 min for shared campus gateway
+  },
+  keyGenerator: (req) => {
+    const userId = extractUserIdentifier(req);
+    if (userId) {
+      return `api_user:${userId}`;
+    }
+    return `api_nat:${ipKeyGenerator(req.ip)}`;
+  },
+  standardHeaders: 'draft-8',
+  legacyHeaders: false,
+  handler: createRateLimitHandler(
+    { error: "Too many requests, please try again later." },
+    "General API rate limit exceeded"
+  )
 });
 
 // 2. Sensitive Endpoints Limiter
@@ -20,7 +92,13 @@ const apiLimiter = rateLimit({
 const sensitiveLimiter = rateLimit({
   windowMs: 15 * 60 * 1000, // 15 minutes
   max: 500, 
-  keyGenerator: (req) => req.session?.usn || ipKeyGenerator(req.ip),
+  keyGenerator: (req) => {
+    const userId = extractUserIdentifier(req);
+    if (userId) {
+      return `sens_user:${userId}`;
+    }
+    return `sens_nat:${ipKeyGenerator(req.ip)}`;
+  },
   standardHeaders: 'draft-8',
   legacyHeaders: false,
   handler: createRateLimitHandler({ error: "Too many requests to this endpoint, please try again later." }, "Excessive requests to sensitive endpoint")
@@ -56,14 +134,29 @@ const profileUploadLimiter = rateLimit({
   handler: createRateLimitHandler({ success: false, message: "Too many profile upload attempts, please try again after 15 minutes." }, "Excessive profile picture upload attempts")
 });
 
-// 6. Student Feedback Submission Limiter (Calibrated for real student workflows, max 30 courses/15min)
+// 6. Student Feedback Submission Limiter
+// Keyed by student USN / token identity so computer labs sharing a public NAT gateway never lock each other out.
+// Each authenticated student gets their own personal budget (up to 30 submissions / 15 min).
 const feedbackSubmissionLimiter = rateLimit({
   windowMs: 15 * 60 * 1000, // 15 minutes
-  max: 30,
-  keyGenerator: (req) => req.session?.usn || ipKeyGenerator(req.ip),
+  max: (req) => {
+    const userId = extractUserIdentifier(req);
+    if (userId) return 30; // Max 30 submission attempts per unique student in 15 min
+    return 30; // Unauthenticated / anonymous probing limit per IP
+  },
+  keyGenerator: (req) => {
+    const userId = extractUserIdentifier(req);
+    if (userId) {
+      return `sub_user:${userId}`;
+    }
+    return `sub_nat:${ipKeyGenerator(req.ip)}`;
+  },
   standardHeaders: 'draft-8',
   legacyHeaders: false,
-  handler: createRateLimitHandler({ error: "Too many feedback submissions, please try again later." }, "Excessive student feedback submission attempts")
+  handler: createRateLimitHandler(
+    { error: "Too many feedback submissions, please try again later." },
+    "Student feedback submission quota exceeded"
+  )
 });
 
 // 7. Privileged Administrative Login Limiter (Admin, Department, Faculty)
@@ -129,6 +222,7 @@ const studentLoginLimiter = rateLimit({
 });
 
 module.exports = {
+  extractUserIdentifier,
   apiLimiter,
   sensitiveLimiter,
   emailHealthLimiter,

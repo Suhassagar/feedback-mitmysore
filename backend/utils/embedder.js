@@ -15,9 +15,22 @@ async function getEmbedder() {
  */
 async function generateEmbedding(text) {
   if (!text || text.trim() === '') return null;
-  const embedder = await getEmbedder();
-  const output = await embedder(text, { pooling: 'mean', normalize: true });
-  return Array.from(output.data);
+  
+  // Render 512MB RAM Guard: Do not load or execute ONNX models if heap memory is critically low
+  const mem = process.memoryUsage();
+  if (mem.heapUsed > 340 * 1024 * 1024) {
+    console.warn(`[Embedder Guard] High memory usage (${Math.round(mem.heapUsed / 1024 / 1024)}MB). Skipping embedding inference.`);
+    return null;
+  }
+
+  try {
+    const embedder = await getEmbedder();
+    const output = await embedder(text, { pooling: 'mean', normalize: true });
+    return Array.from(output.data);
+  } catch (err) {
+    console.warn("[Embedder Inference Notice]:", err.message);
+    return null;
+  }
 }
 
 /**

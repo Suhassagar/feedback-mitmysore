@@ -69,7 +69,7 @@ describe('Bulk Upload Endpoints Verification', () => {
       expect(res.statusCode).toBe(200);
       expect(res.jsonPayload.inserted).toBe(2);
 
-      const inDb = await db('global_feedback_questions').where({ dept_id: TEST_DEPT });
+      const inDb = await db('global_feedback_questions').where({ dept_id: TEST_DEPT }).orderBy('question_id', 'asc');
       expect(inDb.length).toBe(2);
       expect(inDb[0].question_heading).toBe('Teaching Effectiveness');
       expect(inDb[0].question_text).toBe('Clarity of explanations.');

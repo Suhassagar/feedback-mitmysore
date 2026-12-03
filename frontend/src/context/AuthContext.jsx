@@ -1,17 +1,22 @@
-import React, { createContext, useContext, useState, useEffect } from 'react';
-import apiClient from '../services/apiClient';
+import React, { createContext, useContext, useState, useEffect, useRef } from 'react';
+import apiClient, { API_BASE_URL } from '../services/apiClient';
+import LoadingFallback from '../components/ui/LoadingFallback';
+import { toast } from 'react-hot-toast';
+import { io } from 'socket.io-client';
 
 const AuthContext = createContext(null);
 
 export const AuthProvider = ({ children }) => {
   const [user, setUser] = useState(null);
   const [loading, setLoading] = useState(true);
+  const lastActivityRef = useRef(Date.now());
 
   const checkSession = async () => {
     try {
       const res = await apiClient.get('/auth/check-session');
       if (res.data.success) {
         setUser(res.data.user);
+        lastActivityRef.current = Date.now();
       } else {
         setUser(null);
       }
@@ -28,89 +33,71 @@ export const AuthProvider = ({ children }) => {
 
   const login = (userData) => {
     setUser(userData);
+    lastActivityRef.current = Date.now();
   };
 
-  const logout = async () => {
+  const logout = async (options = {}) => {
     try {
-      await apiClient.post('/auth/logout');
-      setUser(null);
+      await apiClient.post('/auth/logout', { reason: options?.reason || 'MANUAL' });
     } catch (err) {
       console.error("Logout failed", err);
+    } finally {
+      sessionStorage.removeItem('student_auth_token');
+      sessionStorage.removeItem('student_usn');
+      sessionStorage.removeItem('active_feedback_session_id');
+      sessionStorage.removeItem('feedback_anonymity_acknowledged');
+      setUser(null);
     }
   };
 
+  // 1. Maintain WebSocket presence connection for active logged-in user
+  // Enables server to track active tabs and perform 5s grace-period tab-close auto-logout
+  useEffect(() => {
+    if (!user) return;
+    const socket = io(API_BASE_URL, { withCredentials: true });
+    return () => {
+      socket.disconnect();
+    };
+  }, [user]);
+
+  // 2. Strict 24-Minute Inactivity Auto-Logout Tracker
+  useEffect(() => {
+    if (!user) return;
+
+    const INACTIVITY_LIMIT_MS = 24 * 60 * 1000; // 24 minutes
+
+    // Throttled activity event listener to avoid high CPU overhead
+    let lastRecorded = 0;
+    const updateActivity = () => {
+      const now = Date.now();
+      if (now - lastRecorded > 1000) {
+        lastActivityRef.current = now;
+        lastRecorded = now;
+      }
+    };
+
+    const activityEvents = ['mousemove', 'mousedown', 'keydown', 'scroll', 'touchstart'];
+    activityEvents.forEach((ev) => window.addEventListener(ev, updateActivity, { passive: true }));
+
+    // Check periodically if 24 minutes of zero movement/interaction have elapsed
+    const timerInterval = setInterval(() => {
+      if (Date.now() - lastActivityRef.current >= INACTIVITY_LIMIT_MS) {
+        toast.error("You have been logged out due to 24 minutes of inactivity.", {
+          id: "inactivity-logout-toast",
+          duration: 7000
+        });
+        logout({ reason: 'INACTIVITY_TIMEOUT_24M' });
+      }
+    }, 15000);
+
+    return () => {
+      activityEvents.forEach((ev) => window.removeEventListener(ev, updateActivity));
+      clearInterval(timerInterval);
+    };
+  }, [user]);
+
   if (loading) {
-    return (
-      <div style={{
-        minHeight: '100vh',
-        display: 'flex',
-        flexDirection: 'column',
-        alignItems: 'center',
-        justifyContent: 'center',
-        background: 'linear-gradient(135deg, #0F172A 0%, #1E293B 100%)',
-        color: '#F8FAFC',
-        fontFamily: "'Inter', sans-serif",
-        padding: '20px',
-        textAlign: 'center'
-      }}>
-        <div style={{
-          background: 'rgba(255, 255, 255, 0.05)',
-          backdropFilter: 'blur(16px)',
-          border: '1px solid rgba(255, 255, 255, 0.1)',
-          borderRadius: '24px',
-          padding: '40px 32px',
-          maxWidth: '420px',
-          width: '100%',
-          boxShadow: '0 25px 50px -12px rgba(0, 0, 0, 0.5)',
-          display: 'flex',
-          flexDirection: 'column',
-          alignItems: 'center'
-        }}>
-          <div style={{
-            width: '72px',
-            height: '72px',
-            borderRadius: '20px',
-            background: 'linear-gradient(135deg, #2563EB, #7C3AED)',
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'center',
-            marginBottom: '20px',
-            boxShadow: '0 10px 25px -5px rgba(37, 99, 235, 0.5)'
-          }}>
-            <svg width="36" height="36" viewBox="0 0 24 24" fill="none" stroke="#ffffff" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-              <path d="M22 10v6M2 10l10-5 10 5-10 5z"/>
-              <path d="M6 12v5c3 3 9 3 12 0v-5"/>
-            </svg>
-          </div>
-
-          <h2 style={{ fontSize: '20px', fontWeight: '700', margin: '0 0 8px 0', letterSpacing: '-0.3px', color: '#FFFFFF' }}>
-            MITM ABHIPRAYA
-          </h2>
-          <p style={{ fontSize: '13px', color: '#94A3B8', margin: '0 0 28px 0', fontWeight: '500' }}>
-            Student Feedback & Course Appraisal System
-          </p>
-
-          <div style={{
-            width: '36px',
-            height: '36px',
-            border: '3px solid rgba(255, 255, 255, 0.1)',
-            borderTopColor: '#38BDF8',
-            borderRadius: '50%',
-            animation: 'mitmSpin 0.8s linear infinite',
-            marginBottom: '16px'
-          }} />
-
-          <span style={{ fontSize: '13px', color: '#CBD5E1', fontWeight: '500' }}>
-            Connecting to portal...
-          </span>
-        </div>
-        <style>{`
-          @keyframes mitmSpin {
-            to { transform: rotate(360deg); }
-          }
-        `}</style>
-      </div>
-    );
+    return <LoadingFallback message="Connecting to portal..." />;
   }
 
   return (

@@ -88,6 +88,7 @@ export default function HomePortal() {
           <div className="home-quote-box">
             <div className="home-quote-icon">“</div>
             <p>Excellence in education is built on continuous insight and improvement.</p>
+            <div className="home-quote-icon home-quote-icon-close">”</div>
           </div>
         </div>
       </div>

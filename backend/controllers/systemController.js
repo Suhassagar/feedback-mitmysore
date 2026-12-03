@@ -170,10 +170,10 @@ const getCourses = async (req, res) => {
 
 const getFacultyByDept = async (req, res) => {
   let { dept_id } = req.params;
-  if (dept_id) dept_id = dept_id.toUpperCase();
+  if (dept_id) dept_id = dept_id.toUpperCase().trim();
   try {
     const rows = await db('global_faculty as f')
-      .where({ 'f.dept_id': dept_id, 'f.is_active': true })
+      .whereRaw('UPPER(TRIM(f.dept_id)) = ? AND (f.is_active = 1 OR f.is_active = true)', [dept_id])
       .select(
         'f.faculty_id',
         'f.name',
@@ -182,9 +182,9 @@ const getFacultyByDept = async (req, res) => {
         'f.dob',
         'f.joining_date',
         'f.profile_picture_url',
-        db.raw('(SELECT COUNT(DISTINCT a.course_code) FROM global_assign a WHERE a.faculty_id = f.faculty_id AND a.dept_id = f.dept_id) as totalSubjects'),
-        db.raw('(SELECT ROUND(COALESCE(AVG(sf.rating), 0), 2) FROM global_student_feedback sf WHERE sf.faculty_id = f.faculty_id AND sf.dept_id = f.dept_id AND sf.is_genuine = 1) as avg_rating'),
-        db.raw('(SELECT COUNT(sf.rating) FROM global_student_feedback sf WHERE sf.faculty_id = f.faculty_id AND sf.dept_id = f.dept_id AND sf.is_genuine = 1) as total_feedback')
+        db.raw('(SELECT COUNT(*) FROM global_assign a WHERE UPPER(TRIM(a.faculty_id)) = UPPER(TRIM(f.faculty_id)) AND UPPER(TRIM(a.dept_id)) = UPPER(TRIM(f.dept_id))) as totalSubjects'),
+        db.raw('(SELECT ROUND(COALESCE(AVG(sf.rating), 0), 2) FROM global_student_feedback sf WHERE UPPER(TRIM(sf.faculty_id)) = UPPER(TRIM(f.faculty_id)) AND UPPER(TRIM(sf.dept_id)) = UPPER(TRIM(f.dept_id)) AND sf.is_genuine = 1) as avg_rating'),
+        db.raw('(SELECT COUNT(sf.rating) FROM global_student_feedback sf WHERE UPPER(TRIM(sf.faculty_id)) = UPPER(TRIM(f.faculty_id)) AND UPPER(TRIM(sf.dept_id)) = UPPER(TRIM(f.dept_id)) AND sf.is_genuine = 1) as total_feedback')
       );
     res.json(rows);
   } catch (err) {
@@ -295,70 +295,124 @@ const bulkUploadStudents = async (req, res) => {
   if (students.length > 1000) {
     return res.status(400).json({ error: "Batch size exceeds maximum limit of 1000 records per upload." });
   }
+
+  // 1. Sanitize & Deduplicate payload in memory (retain last occurrence per USN)
+  const validStudentsMap = new Map();
+  for (const s of students) {
+    if (!s || !s.usn || !s.name) continue;
+    const cleanUsn = String(s.usn).trim().toUpperCase();
+    const cleanName = String(s.name).trim();
+    const cleanSem = !isNaN(parseInt(s.sem, 10)) ? parseInt(s.sem, 10) : null;
+    const cleanSection = String(s.section || '').trim().toUpperCase();
+    const cleanEmail = (s.email && String(s.email).trim()) ? String(s.email).trim().toLowerCase() : null;
+
+    validStudentsMap.set(cleanUsn, {
+      usn: cleanUsn,
+      name: cleanName,
+      sem: cleanSem,
+      section: cleanSection,
+      email: cleanEmail
+    });
+  }
+
+  if (validStudentsMap.size === 0) {
+    return res.json({ message: "No valid student records to process", inserted: 0 });
+  }
+
   const trx = await db.transaction();
   try {
+    // 2. Pre-fetch all active sessions for this department in ONE query
+    const activeSessions = await trx('global_sessions')
+      .whereRaw('UPPER(TRIM(dept_id)) = ? AND status = ?', [cleanDeptId, 'active'])
+      .select('session_id', 'sem', 'section');
+
+    const sessionLookup = new Map();
+    for (const sess of activeSessions) {
+      if (sess.sem != null && sess.section) {
+        const key = `${sess.sem}_${String(sess.section).trim().toUpperCase()}`;
+        sessionLookup.set(key, sess.session_id);
+      }
+    }
+
+    // 3. Pre-fetch existing students for this batch in ONE query
+    const usnList = Array.from(validStudentsMap.keys());
+    const existingRows = await trx('global_students')
+      .whereRaw('UPPER(TRIM(dept_id)) = ?', [cleanDeptId])
+      .whereIn('usn', usnList)
+      .select('usn', 'name', 'sem', 'section', 'email', 'session_id', 'feedback_given');
+
+    const existingMap = new Map();
+    for (const row of existingRows) {
+      existingMap.set(String(row.usn).trim().toUpperCase(), row);
+    }
+
+    // 4. In-memory state computation
     let insertedCount = 0;
-    for (const s of students) {
-      if (!s.usn || !s.name) continue;
-      const cleanUsn = String(s.usn).trim().toUpperCase();
-      const cleanName = String(s.name).trim();
-      const cleanSem = !isNaN(parseInt(s.sem, 10)) ? parseInt(s.sem, 10) : null;
-      const cleanSection = String(s.section || '').trim().toUpperCase();
-      const cleanEmail = (s.email && String(s.email).trim()) ? String(s.email).trim().toLowerCase() : null;
+    const studentRows = [];
+    const directoryRows = [];
 
-      // Check if an active session exists for this department, semester, and section
-      let activeSession = null;
-      if (cleanSem !== null) {
-        activeSession = await trx('global_sessions')
-          .whereRaw('UPPER(dept_id) = ? AND sem = ? AND UPPER(TRIM(section)) = ? AND status = ?', [cleanDeptId, cleanSem, cleanSection, 'active'])
-          .first();
-      }
+    for (const [usn, s] of validStudentsMap.entries()) {
+      const sessionKey = `${s.sem}_${s.section}`;
+      const activeSessionId = sessionLookup.get(sessionKey) || null;
+      const existing = existingMap.get(usn);
 
-      const sessionIdToBind = activeSession ? activeSession.session_id : null;
-      const initialFeedback = activeSession ? 'missing' : null;
+      let targetSessionId = null;
+      let targetFeedbackGiven = null;
 
-      const existing = await trx('global_students')
-        .where({ usn: cleanUsn, dept_id: cleanDeptId })
-        .first();
-
-      if (existing) {
-        const updateData = {
-          name: cleanName,
-          sem: cleanSem !== null ? cleanSem : existing.sem,
-          section: cleanSection,
-          email: cleanEmail
-        };
-        // Auto-bind to active session if not already done in this session
-        if (activeSession && (existing.session_id !== activeSession.session_id || existing.feedback_given !== 'done')) {
-          updateData.session_id = sessionIdToBind;
-          updateData.feedback_given = initialFeedback;
-        }
-        await trx('global_students')
-          .where({ usn: cleanUsn, dept_id: cleanDeptId })
-          .update(updateData);
-      } else {
-        await trx('global_students').insert({
-          usn: cleanUsn,
-          dept_id: cleanDeptId,
-          name: cleanName,
-          sem: cleanSem,
-          section: cleanSection,
-          email: cleanEmail,
-          session_id: sessionIdToBind,
-          feedback_given: initialFeedback
-        });
+      if (!existing) {
+        // Brand new student
         insertedCount++;
+        targetSessionId = activeSessionId;
+        targetFeedbackGiven = activeSessionId ? 'missing' : null;
+      } else {
+        // Existing student: preserve completed feedback if already done in this active session
+        if (activeSessionId && (existing.session_id !== activeSessionId || existing.feedback_given !== 'done')) {
+          targetSessionId = activeSessionId;
+          targetFeedbackGiven = 'missing';
+        } else {
+          targetSessionId = existing.session_id;
+          targetFeedbackGiven = existing.feedback_given;
+        }
       }
 
-      // Upsert global_directory with uppercase user_id
+      studentRows.push({
+        usn,
+        dept_id: cleanDeptId,
+        name: s.name,
+        sem: s.sem !== null ? s.sem : (existing ? existing.sem : null),
+        section: s.section,
+        email: s.email !== null ? s.email : (existing ? existing.email : null),
+        session_id: targetSessionId,
+        feedback_given: targetFeedbackGiven
+      });
+
+      directoryRows.push({
+        user_id: usn,
+        role: 'student',
+        dept_id: cleanDeptId
+      });
+    }
+
+    // 5. Chunked Multi-Row Upserts (100 records per statement)
+    const CHUNK_SIZE = 100;
+    for (let i = 0; i < studentRows.length; i += CHUNK_SIZE) {
+      const chunk = studentRows.slice(i, i + CHUNK_SIZE);
+      await trx('global_students')
+        .insert(chunk)
+        .onConflict(['usn', 'dept_id'])
+        .merge(['name', 'sem', 'section', 'email', 'session_id', 'feedback_given']);
+    }
+
+    for (let i = 0; i < directoryRows.length; i += CHUNK_SIZE) {
+      const chunk = directoryRows.slice(i, i + CHUNK_SIZE);
       await trx('global_directory')
-        .insert({ user_id: cleanUsn, role: 'student', dept_id: cleanDeptId })
+        .insert(chunk)
         .onConflict('user_id')
-        .merge({ dept_id: cleanDeptId, role: 'student' });
+        .merge(['dept_id', 'role']);
     }
 
     if (req.session?.role === 'department') {
-      await logActivity(req, cleanDeptId, 'UPLOAD', 'STUDENT', `Bulk uploaded/processed ${students.length} students`);
+      await logActivity(req, cleanDeptId, 'UPLOAD', 'STUDENT', `Bulk uploaded/processed ${validStudentsMap.size} students`);
     }
 
     await trx.commit();
@@ -397,11 +451,22 @@ const globalSearch = async (req, res) => {
 // also remove faculty assigned logic:
 const removeFacultyAssignment = async (req, res) => {
   const { faculty_id, course_code } = req.params;
+  const sem = req.query?.sem || req.body?.sem;
+  const section = req.query?.section || req.body?.section;
   const dept_id = req.session?.dept_id || req.query?.dept_id || req.query?.dept || req.body?.dept_id;
   try {
-    await db('global_assign').where({ faculty_id, course_code, dept_id }).del();
+    let q = db('global_assign').whereRaw('UPPER(TRIM(faculty_id)) = ? AND UPPER(TRIM(course_code)) = ? AND UPPER(TRIM(dept_id)) = ?', [
+      String(faculty_id).trim().toUpperCase(),
+      String(course_code).trim().toUpperCase(),
+      String(dept_id).trim().toUpperCase()
+    ]);
+    if (sem != null && section) {
+      q = q.andWhere('sem', Number(sem)).andWhereRaw('UPPER(TRIM(section)) = ?', [String(section).trim().toUpperCase()]);
+    }
+    await q.del();
     res.json({ success: true, message: "Assigned subject removed" });
   } catch (err) {
+    console.error("Error removing faculty assignment:", err);
     res.status(500).json({ error: "Server error" });
   }
 };
@@ -410,17 +475,32 @@ const getFacultyAssignedSubjects = async (req, res) => {
   const { faculty_id } = req.params;
   const dept_id = req.session?.dept_id || req.query?.dept_id || req.query?.dept;
   try {
+    const cleanFacultyId = String(faculty_id || '').trim();
+    const cleanDeptId = String(dept_id || '').trim().toUpperCase();
+
     const rows = await db('global_assign as a')
       .join('global_course as c', function() {
-        this.on('a.course_code', '=', 'c.course_code').andOn('a.dept_id', '=', 'c.dept_id');
+        this.on(db.raw('UPPER(TRIM(a.course_code)) = UPPER(TRIM(c.course_code))'))
+          .andOn(db.raw('UPPER(TRIM(a.dept_id)) = UPPER(TRIM(c.dept_id))'));
       })
-      .where({ 'a.faculty_id': faculty_id, 'a.dept_id': dept_id })
+      .whereRaw('UPPER(TRIM(a.faculty_id)) = ? AND UPPER(TRIM(a.dept_id)) = ?', [cleanFacultyId.toUpperCase(), cleanDeptId])
       .select(
         'a.course_code', 'c.course_id', 'c.course_name', 'a.sem', 'a.section',
-        db.raw(`(SELECT ROUND(COALESCE(AVG(sf.rating), 0), 2) FROM global_student_feedback sf WHERE sf.faculty_id = a.faculty_id AND sf.course_id = a.course_code AND sf.dept_id = ? AND sf.is_genuine = 1) as avg_rating`, [dept_id])
+        db.raw(`(
+          SELECT ROUND(COALESCE(AVG(sf.rating), 0), 2)
+          FROM global_student_feedback sf
+          JOIN global_sessions s ON sf.session_id = s.session_id AND UPPER(TRIM(sf.dept_id)) = UPPER(TRIM(s.dept_id))
+          WHERE UPPER(TRIM(sf.faculty_id)) = UPPER(TRIM(a.faculty_id))
+            AND UPPER(TRIM(sf.course_id)) = UPPER(TRIM(a.course_code))
+            AND UPPER(TRIM(sf.dept_id)) = ?
+            AND s.sem = a.sem
+            AND UPPER(TRIM(s.section)) = UPPER(TRIM(a.section))
+            AND sf.is_genuine = 1
+        ) as avg_rating`, [cleanDeptId])
       );
     res.json(rows);
   } catch (err) {
+    console.error("Error fetching faculty assigned subjects:", err);
     res.status(500).json({ error: "Server error" });
   }
 };

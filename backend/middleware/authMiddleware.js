@@ -1,5 +1,6 @@
 // authMiddleware.js
 const { logSecurityAlert } = require('../utils/logger');
+const { verifyStudentToken } = require('../utils/studentToken');
 
 const isAdmin = (req, res, next) => {
   if (req.session && req.session.role === 'admin') return next();
@@ -111,16 +112,58 @@ const isAdminOrDepartmentOrFaculty = (req, res, next) => {
   return res.status(403).json({ error: "Forbidden: Admin, Department, or Faculty access required" });
 };
 
+/**
+ * Dual-Layer Token Inspection Middleware
+ * Hydrates req.session from ephemeral token if Safari/iOS ITP stripped connect.sid
+ */
+const tokenAuthMiddleware = (req, res, next) => {
+  // If session already holds an authenticated student or admin/dept/faculty, proceed
+  if (req.session && req.session.role) {
+    return next();
+  }
+
+  const rawHeader = req.headers['x-session-token'] || req.headers['authorization'];
+  if (rawHeader) {
+    const token = typeof rawHeader === 'string' && rawHeader.startsWith('Bearer ')
+      ? rawHeader.slice(7).trim()
+      : String(rawHeader).trim();
+
+    if (token) {
+      const studentData = verifyStudentToken(token);
+      if (studentData) {
+        if (req.session) {
+          req.session.role = 'student';
+          req.session.usn = studentData.usn;
+          req.session.dept_id = studentData.dept_id;
+          req.session.session_id = studentData.session_id;
+          req.session.name = studentData.name;
+          req.session.sem = studentData.sem;
+          req.session.section = studentData.section;
+          req.session.feedback_start_time = studentData.feedback_start_time || Date.now();
+        }
+        req.studentAuth = studentData;
+      }
+    }
+  }
+
+  next();
+};
+
 const isStudent = (req, res, next) => {
-  if (!req.session || req.session.role !== 'student' || !req.session.usn) {
+  const role = req.session?.role || req.studentAuth?.role;
+  const usn = req.session?.usn || req.studentAuth?.usn;
+  const sessionId = req.session?.session_id || req.studentAuth?.session_id;
+  const deptId = req.session?.dept_id || req.studentAuth?.dept_id;
+
+  if (role !== 'student' || !usn) {
     logSecurityAlert(req, 'STUDENT', 'UNAUTHORIZED_ACCESS', 'Active student session required', 'WARNING');
     return res.status(401).json({ error: "Unauthorized: Active student session required" });
   }
 
   // Horizontal authorization: Ensure requested session_id matches student's assigned session
   const targetSession = req.params.session_id || req.query.session_id || req.body?.session_id;
-  if (targetSession && req.session.session_id && String(req.session.session_id).trim() !== String(targetSession).trim()) {
-    logSecurityAlert(req, req.session.dept_id || 'STUDENT', 'CROSS_SESSION_PROBE', `Student ${req.session.usn} attempted access to foreign session ${targetSession}`, 'FAILED');
+  if (targetSession && sessionId && String(sessionId).trim() !== String(targetSession).trim()) {
+    logSecurityAlert(req, deptId || 'STUDENT', 'CROSS_SESSION_PROBE', `Student ${usn} attempted access to foreign session ${targetSession}`, 'FAILED');
     return res.status(403).json({ error: "Forbidden: Cannot access data for another feedback session" });
   }
 
@@ -134,6 +177,7 @@ module.exports = {
   isFaculty,
   isAdminOrFaculty,
   isAdminOrDepartmentOrFaculty,
-  isStudent
+  isStudent,
+  tokenAuthMiddleware
 };
 

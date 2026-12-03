@@ -69,14 +69,21 @@ export default function FacultyProfile({
     }
   };
 
-  const handleRemoveAssignedSubject = (course_code) => {
-    setSubjectToRemove(course_code);
+  const handleRemoveAssignedSubject = (course_code, sem, section) => {
+    setSubjectToRemove({ course_code, sem, section });
   };
 
   const confirmRemoveSubject = async () => {
     if (!subjectToRemove) return;
     try {
-      await apiClient.delete(`/faculty/assigned/${selectedFaculty.faculty_id}/${subjectToRemove}`, { withCredentials: true });
+      const code = typeof subjectToRemove === 'object' ? subjectToRemove.course_code : subjectToRemove;
+      const sem = typeof subjectToRemove === 'object' ? subjectToRemove.sem : null;
+      const sec = typeof subjectToRemove === 'object' ? subjectToRemove.section : null;
+      let url = `/faculty/assigned/${encodeURIComponent(selectedFaculty.faculty_id)}/${encodeURIComponent(code)}?dept=${encodeURIComponent(dept_id)}`;
+      if (sem != null && sec) {
+        url += `&sem=${encodeURIComponent(sem)}&section=${encodeURIComponent(sec)}`;
+      }
+      await apiClient.delete(url, { withCredentials: true });
       toast.success("Assigned subject removed");
       setSubjectToRemove(null);
       loadFacultyData();
@@ -129,15 +136,20 @@ export default function FacultyProfile({
     } catch (err) { console.error("Error fetching courses", err); }
   };
 
-  const handleToggleGraph = async (course_id, course_code) => {
-    if (expandedGraphId === course_code) {
+  const handleToggleGraph = async (course_id, course_code, sem, section) => {
+    const graphKey = sem && section ? `${course_code}_${sem}_${section}` : course_code;
+    if (expandedGraphId === graphKey) {
       setExpandedGraphId(null);
       return;
     }
-    setExpandedGraphId(course_code);
+    setExpandedGraphId(graphKey);
     setGraphData([]);
     try {
-      const res = await apiClient.get(`/feedback/questions_avg/${selectedFaculty.faculty_id}/${course_code}`, { withCredentials: true });
+      let url = `/feedback/questions_avg/${encodeURIComponent(selectedFaculty.faculty_id)}/${encodeURIComponent(course_code)}?dept_id=${encodeURIComponent(dept_id)}`;
+      if (sem && section) {
+        url += `&sem=${encodeURIComponent(sem)}&section=${encodeURIComponent(section)}`;
+      }
+      const res = await apiClient.get(url, { withCredentials: true });
       const formattedData = res.data.map(item => ({
         name: `Q${item.question_id}`,
         rating: parseFloat(item.avg_rating),
@@ -400,7 +412,7 @@ export default function FacultyProfile({
                       className={`hoverable faculty-subject-item ${sub.avg_rating ? 'clickable-card' : ''}`} 
                       style={{ display: "flex", justifyContent: "space-between", alignItems: "center", padding: "16px 20px", position: "relative", cursor: sub.avg_rating ? "pointer" : "default" }}
                       onClick={() => {
-                        if (sub.avg_rating) handleToggleGraph(sub.course_id, sub.course_code);
+                        if (sub.avg_rating) handleToggleGraph(sub.course_id, sub.course_code, sub.sem, sub.section);
                       }}
                     >
                       <div style={{ position: "absolute", left: 0, top: 0, bottom: 0, width: "4px", background: "var(--primary)" }}></div>
