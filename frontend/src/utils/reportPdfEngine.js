@@ -481,12 +481,12 @@ export const generateFacultyAppraisalPdf = async ({
 };
 
 /**
- * OPTION 3: CONSOLIDATED SESSION FACULTY FEEDBACK REPORT
+ * OPTION 3: CONSOLIDATED SESSION FACULTY FEEDBACK REPORT (STANDARDIZED SECTION STACK)
  * Scoped strictly to session_id:
  * - Session Demographics & Student Participation Turnout (%)
- * - Consolidated Faculty-by-Faculty Performance Table
- * - Question Parameter Analysis
- * - Formal Accreditation & Institutional Signatures
+ * - Faculty-by-Faculty Section-Wise Criteria Breakdown (Zero redundant question lists)
+ * - Session Cohort Consolidated Benchmark Strip
+ * - Formal Tripartite Institutional Signatures (Coordinator, HOD, Principal)
  */
 export const generateSessionConsolidatedPdf = async ({
   session = {},
@@ -494,17 +494,28 @@ export const generateSessionConsolidatedPdf = async ({
   sessionOverallRating = "0.00",
   faculties = [],
   questionBreakdown = [],
-  comparativeMatrix = [],
-  academicYear = "2025–2026"
+  academicYear = "2025–2026",
+  cycleInfo = null
 }) => {
   const doc = new jsPDF({ orientation: "portrait", unit: "mm", format: "a4" });
   const pageWidth = doc.internal.pageSize.getWidth();
   const pageHeight = doc.internal.pageSize.getHeight();
+  const marginX = 14;
+  const contentWidth = pageWidth - marginX * 2; // 182mm on A4
+
+  const isIndividualCycle = cycleInfo?.selected_cycle && cycleInfo.selected_cycle !== 'all';
+  const totalCycles = parseInt(cycleInfo?.total_cycles || session?.total_cycles, 10) || 4;
+  const reportTitle = isIndividualCycle
+    ? `SESSION FEEDBACK REPORT — CYCLE ${cycleInfo.selected_cycle}`
+    : `CONSOLIDATED ${totalCycles}-CYCLE SESSION FEEDBACK REPORT`;
+  const reportSubtitle = isIndividualCycle
+    ? `${cycleInfo.selected_cycle_name} • Session #${session.session_id || "N/A"}`
+    : `Academic Audit & Criteria Evaluation • Session #${session.session_id || "N/A"}`;
 
   const startY = await addCollegeHeader(
     doc,
-    "DETAILED SESSION FEEDBACK EVALUATION REPORT",
-    `Academic Audit & Faculty Evaluation • Session #${session.session_id || "N/A"}`
+    reportTitle,
+    reportSubtitle
   );
 
   // 1. Session Metadata & Turnout Header Strip (Compact, single-table)
@@ -514,21 +525,23 @@ export const generateSessionConsolidatedPdf = async ({
       "Session ID",
       "Department / Program",
       "Target Cohort",
-      "Academic Cycle",
-      "Student Turnout Rate",
-      "Session Mean Quality"
+      "Academic Year",
+      "Evaluation Stage",
+      "Student Turnout",
+      "Session Mean"
     ]],
     body: [[
       `#${session.session_id}`,
       `Dept. of ${session.dept_name || session.dept_id}`,
-      `Semester ${session.sem} — Section ${session.section || "A"}`,
+      `Sem ${session.sem} — Sec ${session.section || "A"}`,
       session.academic_year || academicYear,
-      `${turnout.turnout_percentage || 0}% (${turnout.completed_students || 0} / ${turnout.total_students || 0} Submitted)`,
-      `${sessionOverallRating || "0.00"} / 5.00 (${getPerformanceCategory(sessionOverallRating)})`
+      cycleInfo?.selected_cycle_name || `Cycle ${session.current_cycle || 1} of ${session.total_cycles || 4}`,
+      `${turnout.turnout_percentage || 0}% (${turnout.completed_students || 0}/${turnout.total_students || 0})`,
+      `${sessionOverallRating || "0.00"} / 5.00`
     ]],
     theme: "plain",
     styles: {
-      fontSize: 7.8,
+      fontSize: 7.5,
       cellPadding: 2.2,
       halign: "center",
       font: "helvetica",
@@ -538,247 +551,394 @@ export const generateSessionConsolidatedPdf = async ({
       fillColor: [241, 245, 249],
       textColor: [71, 85, 105],
       fontStyle: "bold",
-      fontSize: 7.4
+      fontSize: 7.2
     },
     bodyStyles: {
-      fontSize: 8.5,
+      fontSize: 8.2,
       fontStyle: "bold",
       textColor: [30, 58, 138]
     },
     tableLineColor: [203, 213, 225],
     tableLineWidth: 0.3,
     didParseCell: (data) => {
-      if (data.section === "body" && data.column.index === 4) {
+      if (data.section === "body" && data.column.index === 5) {
         data.cell.styles.textColor = [22, 101, 52]; // Green
       }
     }
   });
 
-  // 2. Granular Faculty Detailed Evaluations (Faculty 1 starts immediately on Page 1)
+  // Helper to resolve grade badge colors
+  const getGradeColor = (ratingNum) => {
+    if (isNaN(ratingNum) || ratingNum <= 0) return [100, 116, 139];
+    if (ratingNum >= 4.5) return [22, 163, 74];   // Green
+    if (ratingNum >= 4.0) return [37, 99, 235];   // Royal Blue
+    if (ratingNum >= 3.5) return [217, 119, 6];   // Amber
+    if (ratingNum >= 3.0) return [100, 116, 139]; // Slate
+    return [220, 38, 38];                         // Red
+  };
+
+  // Fallback section grouping if pre-computed sections are absent
+  const resolveFacultySections = (f) => {
+    if (f.sections && f.sections.length > 0) {
+      return f.sections;
+    }
+    if (questionBreakdown && questionBreakdown.length > 0) {
+      const grouped = new Map();
+      questionBreakdown.forEach((qb, idx) => {
+        const heading = qb.question_heading || "General Accreditation Criteria";
+        if (!grouped.has(heading)) {
+          grouped.set(heading, { heading, qNumbers: [] });
+        }
+        grouped.get(heading).qNumbers.push(qb.question_number || idx + 1);
+      });
+      const avg = f.avg_rating || "0.00";
+      const pct = f.score_percentage || ((parseFloat(avg) / 5) * 100).toFixed(1);
+      const grade = f.performance_category || getPerformanceCategory(avg);
+      return Array.from(grouped.values()).map(g => ({
+        heading: g.heading,
+        question_range: g.qNumbers.length > 1 ? `Q${g.qNumbers[0]}–Q${g.qNumbers[g.qNumbers.length - 1]}` : `Q${g.qNumbers[0]}`,
+        avg_rating: avg,
+        score_percentage: pct,
+        performance_category: grade
+      }));
+    }
+    return [];
+  };
+
+  // 2. Faculty-by-Faculty Section-Wise Stacked Blocks
+  let currentY = doc.lastAutoTable.finalY + 6;
+
+  if (faculties.length === 0) {
+    doc.setFont("helvetica", "italic");
+    doc.setFontSize(9.5);
+    doc.setTextColor(100, 116, 139);
+    doc.text("No faculty feedback evaluations recorded for this session cohort yet.", marginX, currentY + 4);
+    currentY += 14;
+  }
+
   faculties.forEach((f, fIdx) => {
-    let facultyStartY;
-    if (fIdx === 0) {
-      facultyStartY = doc.lastAutoTable.finalY + 5;
-    } else {
+    const sections = resolveFacultySections(f);
+    const estRows = Math.max(sections.length, 1);
+    const estCardHeight = 11.5 + (estRows + 1) * 6.8 + 5;
+
+    // Prevent splitting a faculty card across a page boundary
+    if (fIdx > 0 && currentY + Math.min(estCardHeight, 70) > pageHeight - 18) {
       doc.addPage();
-      facultyStartY = 16;
+      currentY = 16;
     }
 
-    // Section Title
+    const avgNum = parseFloat(f.avg_rating || 0);
+    const overallScoreStr = f.avg_rating || "0.00";
+    const pct = f.score_percentage || ((avgNum / 5) * 100).toFixed(1);
+    const grade = f.performance_category || getPerformanceCategory(overallScoreStr);
+    const submissionsCount = f.feedbacks_count || turnout.completed_students || 0;
+    const gradeRgb = getGradeColor(avgNum);
+
+    // Draw Executive Dark Faculty Banner
+    const bannerHeight = 11;
+    doc.setFillColor(15, 23, 42); // #0F172A
+    doc.roundedRect(marginX, currentY, contentWidth, bannerHeight, 1.5, 1.5, 'F');
+
+    // Index badge [1], [2], ...
+    doc.setFillColor(30, 58, 138); // #1E3A8A
+    doc.roundedRect(marginX + 2.5, currentY + 2.5, 6, 6, 1, 1, 'F');
     doc.setFont("helvetica", "bold");
-    doc.setFontSize(11);
-    doc.setTextColor(15, 23, 42);
-    doc.text(`FACULTY EVALUATION REPORT #${fIdx + 1}: ${f.name.toUpperCase()}`, 14, facultyStartY);
+    doc.setFontSize(8.5);
+    doc.setTextColor(255, 255, 255);
+    doc.text(String(fIdx + 1), marginX + 5.5, currentY + 6.7, { align: "center" });
+
+    // Left: Faculty Name & Subject
+    const textLeftX = marginX + 11;
+    doc.setFont("helvetica", "bold");
+    doc.setFontSize(9.5);
+    doc.setTextColor(255, 255, 255);
+    const nameLabel = f.name || "Faculty Member";
+    doc.text(nameLabel, textLeftX, currentY + 4.7);
 
     doc.setFont("helvetica", "normal");
-    doc.setFontSize(8.5);
-    doc.setTextColor(71, 85, 105);
-    doc.text(`Subject: ${f.course_name} (${f.course_code})  |  Designation: ${f.designation || "Faculty"}`, 14, facultyStartY + 4.5);
+    doc.setFontSize(7.5);
+    doc.setTextColor(203, 213, 225); // Slate-300
+    const subjectLine = `${f.course_name || "Subject"} (${f.course_code || "—"})  •  ${f.designation || "Faculty"}  •  ${submissionsCount} Responses`;
+    doc.text(subjectLine.substring(0, 68), textLeftX, currentY + 9);
 
-    // Faculty Header Info Card
-    const overallScore = `${f.avg_rating || "0.00"} / 5.00`;
-    const pct = f.score_percentage || ((parseFloat(f.avg_rating || 0) / 5) * 100).toFixed(1);
-    const grade = f.performance_category || getPerformanceCategory(f.avg_rating);
-    const submissionsCount = f.feedbacks_count || turnout.completed_students || 0;
+    // Right: Grade Badge + Overall Score Pill
+    const gradeBadgeWidth = 31;
+    const gradeBadgeX = pageWidth - marginX - gradeBadgeWidth - 2;
+    doc.setFillColor(gradeRgb[0], gradeRgb[1], gradeRgb[2]);
+    doc.roundedRect(gradeBadgeX, currentY + 2.5, gradeBadgeWidth, 6, 1, 1, 'F');
+    doc.setFont("helvetica", "bold");
+    doc.setFontSize(7.2);
+    doc.setTextColor(255, 255, 255);
+    doc.text(grade, gradeBadgeX + gradeBadgeWidth / 2, currentY + 6.5, { align: "center" });
+
+    // Overall Score Text Pill (to the left of grade badge)
+    const scorePillWidth = 37;
+    const scorePillX = gradeBadgeX - scorePillWidth - 2.5;
+    doc.setFillColor(30, 41, 59); // #1E293B
+    doc.roundedRect(scorePillX, currentY + 2.5, scorePillWidth, 6, 1, 1, 'F');
+    doc.setFont("helvetica", "bold");
+    doc.setFontSize(7.5);
+    doc.setTextColor(248, 250, 252);
+    doc.text(`${overallScoreStr} / 5.00 (${pct}%)`, scorePillX + scorePillWidth / 2, currentY + 6.5, { align: "center" });
+
+    // Section-by-Section Criteria Sub-Table directly beneath the banner
+    const sectionRows = sections.length > 0
+      ? sections.map((sec, sIdx) => {
+          const sRating = sec.avg_rating || "0.00";
+          const sNum = parseFloat(sRating);
+          const sPct = sec.score_percentage || ((sNum / 5) * 100).toFixed(1);
+          const sGrade = sec.performance_category || getPerformanceCategory(sRating);
+          const qRangeLabel = sec.question_range ? ` (${sec.question_range})` : "";
+          const headingLabel = `Section ${sIdx + 1}: ${sec.heading || "Criteria"}${qRangeLabel}`;
+          return [
+            headingLabel,
+            `${sRating} / 5.00`,
+            `${sPct}%`,
+            sGrade
+          ];
+        })
+      : [["No section evaluation scores recorded yet", "0.00 / 5.00", "0.0%", "N/A"]];
 
     autoTable(doc, {
-      startY: facultyStartY + 7,
-      head: [["Faculty Member Details", "Subject & Teaching Assignment", "Performance Summary"]],
-      body: [[
-        `Name: ${f.name || "Unknown"}\nDesignation: ${f.designation || "Faculty"}\nFaculty ID: ${f.faculty_id || "—"}\nEmail: ${f.email || "—"}`,
-        `Subject: ${f.course_name || "—"}\nCourse Code: ${f.course_code || "—"}\nClass: Semester ${session.sem} — Section ${session.section || "A"}\nDept: Dept. of ${session.dept_name || session.dept_id}`,
-        `Overall Rating: ${overallScore} (${pct}%)\nPerformance Grade: ${grade}\nEvaluated Responses: ${submissionsCount} Students\nAccreditation: NBA / NAAC Tier-1`
-      ]],
-      theme: "plain",
-      styles: {
-        fontSize: 7.5,
-        cellPadding: 2.2,
-        font: "helvetica",
-        textColor: [15, 23, 42]
-      },
+      startY: currentY + bannerHeight,
+      head: [["Accreditation Criteria / Section", "Section Avg", "Score %", "Benchmark Grade"]],
+      body: sectionRows,
+      theme: "striped",
+      margin: { left: marginX, right: marginX },
       headStyles: {
         fillColor: [241, 245, 249],
-        textColor: [30, 58, 138],
+        textColor: [71, 85, 105],
         fontStyle: "bold",
-        fontSize: 7.5
+        fontSize: 7.2,
+        cellPadding: 2
+      },
+      styles: {
+        fontSize: 7.8,
+        cellPadding: 2.1,
+        font: "helvetica",
+        textColor: [30, 41, 59],
+        valign: "middle"
+      },
+      alternateRowStyles: {
+        fillColor: [248, 250, 252]
       },
       tableLineColor: [203, 213, 225],
-      tableLineWidth: 0.3
+      tableLineWidth: 0.25,
+      columnStyles: {
+        0: { cellWidth: 94, fontStyle: "bold", textColor: [15, 23, 42] },
+        1: { cellWidth: 30, halign: "center", fontStyle: "bold", textColor: [30, 58, 138] },
+        2: { cellWidth: 22, halign: "center", fontStyle: "bold", textColor: [71, 85, 105] },
+        3: { cellWidth: 36, halign: "center", fontStyle: "bold" }
+      },
+      didParseCell: (data) => {
+        if (data.section === "head" && data.column.index >= 1) {
+          data.cell.styles.halign = "center";
+        }
+        if (data.section === "body" && (data.column.index === 1 || data.column.index === 3)) {
+          const valNum = parseFloat(data.row.raw[1]);
+          if (!isNaN(valNum) && valNum > 0) {
+            if (valNum >= 4.5) data.cell.styles.textColor = [22, 101, 52];       // Green
+            else if (valNum >= 4.0) data.cell.styles.textColor = [29, 78, 216];  // Blue
+            else if (valNum >= 3.5) data.cell.styles.textColor = [180, 83, 9];   // Amber
+            else if (valNum < 3.0) data.cell.styles.textColor = [185, 28, 28];   // Red
+          }
+        }
+      }
     });
 
-    // 4 Section / Heading Averages Strip
-    if (f.sections && f.sections.length > 0) {
-      const sectionStartY = doc.lastAutoTable.finalY + 3;
-      doc.setFont("helvetica", "bold");
-      doc.setFontSize(8);
-      doc.setTextColor(30, 58, 138);
-      doc.text("Accreditation Section / Cluster Averages", 14, sectionStartY);
-
-      const sectionHeaders = f.sections.map(s => s.heading);
-      const sectionValues = f.sections.map(s => {
-        const sPct = s.score_percentage || ((parseFloat(s.avg_rating || 0) / 5) * 100).toFixed(1);
-        return `${s.avg_rating || "0.00"} / 5.00 (${sPct}%)\n${s.performance_category || getPerformanceCategory(s.avg_rating)}`;
-      });
-
-      autoTable(doc, {
-        startY: sectionStartY + 1.5,
-        head: [sectionHeaders],
-        body: [sectionValues],
-        theme: "plain",
-        styles: {
-          fontSize: 7,
-          cellPadding: 2,
-          halign: "center",
-          font: "helvetica"
-        },
-        headStyles: {
-          fillColor: [248, 250, 252],
-          textColor: [71, 85, 105],
-          fontStyle: "bold",
-          fontSize: 7
-        },
-        bodyStyles: {
-          fontStyle: "bold",
-          textColor: [15, 23, 42]
-        },
-        tableLineColor: [226, 232, 240],
-        tableLineWidth: 0.3,
-        didParseCell: (data) => {
-          if (data.section === "body") {
-            const rawVal = parseFloat(data.cell.raw);
-            if (!isNaN(rawVal) && rawVal >= 4.0) {
-              data.cell.styles.textColor = [22, 101, 52];
-            } else if (!isNaN(rawVal) && rawVal <= 3.0) {
-              data.cell.styles.textColor = [185, 28, 28];
-            }
-          }
-        }
-      });
-    }
-
-    // Comprehensive Question Table (with fallback)
-    const facultyQuestions = (f.questions && f.questions.length > 0)
-      ? f.questions
-      : (questionBreakdown || []).map((qb, qbIdx) => ({
-          question_number: qb.question_number || qbIdx + 1,
-          question_text: qb.question_text,
-          question_heading: qb.question_heading,
-          avg_rating: f.avg_rating || "0.00",
-          score_percentage: f.score_percentage || ((parseFloat(f.avg_rating || 0) / 5) * 100).toFixed(1),
-          performance_category: f.performance_category || getPerformanceCategory(f.avg_rating)
-        }));
-
-    if (facultyQuestions.length > 0) {
-      const fQStartY = doc.lastAutoTable.finalY + 3;
-      doc.setFont("helvetica", "bold");
-      doc.setFontSize(8.5);
-      doc.setTextColor(15, 23, 42);
-      doc.text(`Detailed Question-by-Question Evaluation (${f.name} — ${f.course_code})`, 14, fQStartY);
-
-      const fQRows = facultyQuestions.map((q, qIdx) => {
-        const qRating = q.avg_rating || "0.00";
-        const qPct = q.score_percentage || ((parseFloat(qRating) / 5) * 100).toFixed(1);
-        return [
-          `Q${q.question_number || qIdx + 1}`,
-          q.question_text,
-          q.question_heading || "General Feedback",
-          `${qRating} / 5.00`,
-          `${qPct}%`,
-          q.performance_category || getPerformanceCategory(qRating)
-        ];
-      });
-
-      autoTable(doc, {
-        startY: fQStartY + 1.8,
-        head: [["Q#", "Question / Evaluation Parameter", "Accreditation Section", "Average Score", "Score %", "Benchmark Grade"]],
-        body: fQRows,
-        theme: "striped",
-        headStyles: {
-          fillColor: [15, 23, 42],
-          textColor: [255, 255, 255],
-          fontStyle: "bold",
-          fontSize: 7.2,
-          halign: "center"
-        },
-        styles: {
-          fontSize: 7,
-          cellPadding: 1.8,
-          font: "helvetica",
-          textColor: [30, 41, 59],
-          valign: "middle"
-        },
-        alternateRowStyles: {
-          fillColor: [248, 250, 252]
-        },
-        columnStyles: {
-          0: { halign: "center", cellWidth: 8, fontStyle: "bold" },
-          1: { cellWidth: 78 },
-          2: { cellWidth: 32, fontStyle: "bold", textColor: [71, 85, 105], fontSize: 6.8 },
-          3: { halign: "center", fontStyle: "bold", cellWidth: 22 },
-          4: { halign: "center", fontStyle: "bold", cellWidth: 16 },
-          5: { halign: "center", cellWidth: 24 }
-        },
-        didParseCell: (data) => {
-          if (data.section === "body" && (data.column.index === 3 || data.column.index === 4)) {
-            const r = parseFloat(data.row.raw[3]);
-            if (!isNaN(r) && r >= 4.0) data.cell.styles.textColor = [22, 101, 52];
-            else if (!isNaN(r) && r <= 3.0) data.cell.styles.textColor = [185, 28, 28];
-          }
-        }
-      });
-    }
+    currentY = doc.lastAutoTable.finalY + 5.5;
   });
 
-  // 5. PART 2: Master Comparative Evaluation Matrix Table
-  doc.addPage();
+  // 3. Session Cohort Consolidated Benchmark Strip
+  if (currentY + 18 > pageHeight - 36) {
+    doc.addPage();
+    currentY = 18;
+  }
+
+  doc.setFillColor(239, 246, 255); // #EFF6FF
+  doc.setDrawColor(191, 219, 254); // #BFDBFE
+  doc.setLineWidth(0.4);
+  doc.roundedRect(marginX, currentY, contentWidth, 10, 1.5, 1.5, 'FD');
+
   doc.setFont("helvetica", "bold");
-  doc.setFontSize(11);
-  doc.setTextColor(15, 23, 42);
-  doc.text("MASTER COMPARATIVE EVALUATION MATRIX (SESSION CROSS-COMPARISON)", 14, 18);
+  doc.setFontSize(8.2);
+  doc.setTextColor(30, 58, 138);
+  doc.text("SESSION COHORT CONSOLIDATED BENCHMARK", marginX + 4, currentY + 6.2);
+
+  const cohortGrade = getPerformanceCategory(sessionOverallRating);
+  const summaryRight = `Class Mean: ${sessionOverallRating || "0.00"} / 5.00 (${cohortGrade})   |   Turnout: ${turnout.turnout_percentage || 0}%   |   NBA / NAAC Record`;
+  doc.setFontSize(8);
+  doc.text(summaryRight, pageWidth - marginX - 4, currentY + 6.2, { align: "right" });
+
+  // 4. Formal Tripartite Verification Signatures Block
+  let finalY = currentY + 24;
+  if (finalY > pageHeight - 25) {
+    doc.addPage();
+    finalY = 30;
+  }
 
   doc.setFont("helvetica", "normal");
   doc.setFontSize(8);
   doc.setTextColor(71, 85, 105);
-  doc.text("Side-by-side performance across all 15 feedback parameters for all assigned lecturers in this session cohort", 14, 23);
 
-  const matrixSource = (comparativeMatrix && comparativeMatrix.length > 0) ? comparativeMatrix : questionBreakdown;
-  const matrixRows = matrixSource.map((item, idx) => {
-    const qNum = `Q${item.question_number || idx + 1}`;
-    const qText = item.question_text || `Parameter ${idx + 1}`;
-    const fScores = faculties.map(f => {
-      if (item.faculty_scores) {
-        const match = item.faculty_scores.find(s => s.faculty_id === f.faculty_id && s.course_code === f.course_code);
-        return match ? `${match.avg_rating}` : "0.00";
-      }
-      const fq = (f.questions || []).find(q => q.question_id === item.question_id);
-      return fq ? `${fq.avg_rating}` : "0.00";
-    });
-    const sessMean = item.session_avg || item.avg_rating || "0.00";
-    return [qNum, qText, ...fScores, `${sessMean}`];
-  });
+  const s1 = 16;
+  const s2 = (pageWidth / 2) - 24;
+  const s3 = pageWidth - 68;
+  const deptLabel = `Dept. of ${session.dept_name || session.dept_id || "Academics"}`;
 
-  const matrixHeaders = [
-    "Q#",
-    "Evaluation Parameter / Question",
-    ...faculties.map(f => `${f.name}\n(${f.course_code})`),
-    "Session Mean"
-  ];
+  doc.text("............................................", s1, finalY);
+  doc.text("Feedback Coordinator", s1 + 4, finalY + 4.5);
+  doc.setFont("helvetica", "bold");
+  doc.text(deptLabel.substring(0, 32), s1 + 4, finalY + 8.5);
+
+  doc.setFont("helvetica", "normal");
+  doc.text("............................................", s2, finalY);
+  doc.text("Head of Department (HOD)", s2 + 2, finalY + 4.5);
+  doc.setFont("helvetica", "bold");
+  doc.text(deptLabel.substring(0, 32), s2 + 2, finalY + 8.5);
+
+  doc.setFont("helvetica", "normal");
+  doc.text("............................................", s3, finalY);
+  doc.text("Principal / Academic Dean", s3 + 2, finalY + 4.5);
+  doc.setFont("helvetica", "bold");
+  doc.text("Maharaja Inst. of Technology Mysore", s3 + 2, finalY + 8.5);
+
+  // Add Footers
+  addFooters(doc);
+
+  // Save the PDF
+  const safeSessionId = String(session.session_id || "Session").replace(/[^a-zA-Z0-9]/g, '_');
+  const cycleTag = isIndividualCycle ? `_Cycle_${cycleInfo.selected_cycle}` : `_Consolidated_${totalCycles}Cycles`;
+  const filename = `MITM_Session_${safeSessionId}${cycleTag}_Report.pdf`;
+  doc.save(filename);
+};
+
+/**
+ * OPTION 4: STUDENT PARTICIPATION & DEFAULTER TRACKING PDF
+ * Exports filtered student participation roster (e.g., Not Submitted / Missing / Pending / All)
+ * Strictly preserves student anonymity (status & timestamps only; zero ratings).
+ */
+export const generateStudentTrackingPdf = async ({
+  sessionMeta = {},
+  cycleNumber = 1,
+  cycleName = "Evaluation",
+  filterLabel = "All Students",
+  filterSlug = "All",
+  students = [],
+  summaryCounts = {}
+}) => {
+  const doc = new jsPDF({ orientation: "portrait", unit: "mm", format: "a4" });
+  const pageWidth = doc.internal.pageSize.getWidth();
+  const pageHeight = doc.internal.pageSize.getHeight();
+  const marginX = 14;
+
+  const sessionId = sessionMeta.session_id || "N/A";
+  const deptName = sessionMeta.dept_name || sessionMeta.dept_id || "Department";
+  const cohortText = `Sem ${sessionMeta.sem || "—"} — Sec ${sessionMeta.section || "A"}`;
+
+  const startY = await addCollegeHeader(
+    doc,
+    `STUDENT PARTICIPATION TRACKING ROSTER — CYCLE ${cycleNumber}`,
+    `${cycleName} • Session #${sessionId} • Scope: ${filterLabel}`
+  );
+
+  // 1. Tracking Metadata Strip
+  const totalCount = summaryCounts.total ?? students.length;
+  const doneCount = summaryCounts.done ?? students.filter(s => s.status === 'done').length;
+  const pendingCount = summaryCounts.pending ?? students.filter(s => s.status === 'pending').length;
+  const missingCount = summaryCounts.missing ?? students.filter(s => s.status !== 'done' && s.status !== 'pending').length;
+  const turnoutPct = totalCount > 0 ? ((doneCount / totalCount) * 100).toFixed(1) : "0.0";
 
   autoTable(doc, {
-    startY: 26,
-    head: [matrixHeaders],
-    body: matrixRows,
+    startY: startY,
+    head: [["Session ID", "Department / Program", "Target Cohort", "Evaluation Cycle", "Export Scope", "Cycle Turnout"]],
+    body: [[
+      `#${sessionId}`,
+      `Dept. of ${deptName}`,
+      cohortText,
+      `Cycle ${cycleNumber} (${cycleName})`,
+      filterLabel,
+      `${turnoutPct}% (${doneCount}/${totalCount})`
+    ]],
+    theme: "plain",
+    styles: { fontSize: 7.5, cellPadding: 2.2, halign: "center", font: "helvetica", textColor: [15, 23, 42] },
+    headStyles: { fillColor: [241, 245, 249], textColor: [71, 85, 105], fontStyle: "bold", fontSize: 7.2 },
+    bodyStyles: { fontSize: 8, fontStyle: "bold", textColor: [30, 58, 138] },
+    tableLineColor: [203, 213, 225],
+    tableLineWidth: 0.3
+  });
+
+  // 2. Status Summary Strip
+  const bannerY = doc.lastAutoTable.finalY + 3.5;
+  doc.setFillColor(248, 250, 252);
+  doc.setDrawColor(226, 232, 240);
+  doc.setLineWidth(0.3);
+  doc.roundedRect(marginX, bannerY, pageWidth - marginX * 2, 8.5, 1.2, 1.2, 'FD');
+
+  doc.setFont("helvetica", "bold");
+  doc.setFontSize(7.8);
+  doc.setTextColor(15, 23, 42);
+  doc.text(`Showing ${students.length} Student(s)`, marginX + 3.5, bannerY + 5.5);
+
+  doc.setTextColor(22, 101, 52);
+  doc.text(`Done: ${doneCount}`, marginX + 55, bannerY + 5.5);
+  doc.setTextColor(146, 64, 14);
+  doc.text(`In-Progress: ${pendingCount}`, marginX + 82, bannerY + 5.5);
+  doc.setTextColor(153, 27, 27);
+  doc.text(`Missing: ${missingCount}`, marginX + 120, bannerY + 5.5);
+  doc.setTextColor(71, 85, 105);
+  doc.text(`Total Enrolled: ${totalCount}`, pageWidth - marginX - 3.5, bannerY + 5.5, { align: "right" });
+
+  // 3. Student Roster Table
+  const formatTimestamp = (ts) => {
+    if (!ts) return "—";
+    try {
+      return new Date(ts).toLocaleString('en-IN', {
+        day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit', hour12: true
+      });
+    } catch {
+      return "—";
+    }
+  };
+
+  const rows = students.length > 0
+    ? students.map((st, idx) => {
+        const statusLabel = st.status === 'done'
+          ? 'DONE'
+          : st.status === 'pending'
+            ? 'IN-PROGRESS'
+            : 'MISSING';
+        const activityTime = st.status === 'done'
+          ? formatTimestamp(st.completed_at)
+          : st.status === 'pending'
+            ? `Opened: ${formatTimestamp(st.first_login_at)}`
+            : 'Not Logged In';
+        return [
+          idx + 1,
+          st.usn || "—",
+          st.name || "Unknown Student",
+          st.email || "—",
+          statusLabel,
+          activityTime
+        ];
+      })
+    : [["—", "—", `No students match "${filterLabel}" for Cycle ${cycleNumber}`, "—", "—", "—"]];
+
+  autoTable(doc, {
+    startY: bannerY + 11.5,
+    head: [["#", "Student USN", "Student Name", "Official Email", "Status", "Last Activity"]],
+    body: rows,
     theme: "striped",
+    margin: { left: marginX, right: marginX },
     headStyles: {
-      fillColor: [30, 58, 138],
+      fillColor: [15, 23, 42],
       textColor: [255, 255, 255],
       fontStyle: "bold",
-      fontSize: 7.5,
-      halign: "center"
+      fontSize: 7.8
     },
     styles: {
-      fontSize: 7.2,
-      cellPadding: 2,
+      fontSize: 7.8,
+      cellPadding: 2.3,
       font: "helvetica",
       textColor: [30, 41, 59],
       valign: "middle"
@@ -788,22 +948,28 @@ export const generateSessionConsolidatedPdf = async ({
     },
     columnStyles: {
       0: { halign: "center", cellWidth: 9, fontStyle: "bold" },
-      1: { cellWidth: 65 }
+      1: { cellWidth: 28, fontStyle: "bold", textColor: [15, 23, 42] },
+      2: { cellWidth: 42 },
+      3: { cellWidth: 47, textColor: [71, 85, 105], fontSize: 7.2 },
+      4: { cellWidth: 24, halign: "center", fontStyle: "bold" },
+      5: { cellWidth: 32, halign: "center", fontSize: 7.2, textColor: [71, 85, 105] }
     },
     didParseCell: (data) => {
-      if (data.section === "body" && data.column.index >= 2) {
+      if (data.section === "head" && (data.column.index === 0 || data.column.index >= 4)) {
         data.cell.styles.halign = "center";
-        data.cell.styles.fontStyle = "bold";
-        const score = parseFloat(data.cell.raw);
-        if (!isNaN(score) && score >= 4.0) data.cell.styles.textColor = [22, 101, 52];
-        else if (!isNaN(score) && score <= 3.0) data.cell.styles.textColor = [185, 28, 28];
+      }
+      if (data.section === "body" && data.column.index === 4) {
+        const val = String(data.cell.raw || "");
+        if (val === "DONE") data.cell.styles.textColor = [22, 101, 52];
+        else if (val === "IN-PROGRESS") data.cell.styles.textColor = [180, 83, 9];
+        else if (val === "MISSING") data.cell.styles.textColor = [185, 28, 28];
       }
     }
   });
 
-  // 6. Verification Signatures Block
-  let finalY = doc.lastAutoTable.finalY + 14;
-  if (finalY > pageHeight - 35) {
+  // 4. Coordinator & HOD Signatures
+  let finalY = doc.lastAutoTable.finalY + 18;
+  if (finalY > pageHeight - 25) {
     doc.addPage();
     finalY = 30;
   }
@@ -814,23 +980,22 @@ export const generateSessionConsolidatedPdf = async ({
 
   const sigLeft = 20;
   const sigRight = pageWidth - 70;
+  const deptLabel = `Dept. of ${deptName}`;
 
   doc.text("....................................................", sigLeft, finalY);
-  doc.text("Head of Department (HOD)", sigLeft + 4, finalY + 4.5);
+  doc.text("Feedback Coordinator / Class Proctor", sigLeft + 2, finalY + 4.5);
   doc.setFont("helvetica", "bold");
-  doc.text(`Dept. of ${session.dept_name || session.dept_id}`, sigLeft + 4, finalY + 8.5);
+  doc.text(deptLabel.substring(0, 34), sigLeft + 2, finalY + 8.5);
 
   doc.setFont("helvetica", "normal");
   doc.text("....................................................", sigRight, finalY);
-  doc.text("Principal / Academic Dean", sigRight + 4, finalY + 4.5);
+  doc.text("Head of Department (HOD)", sigRight + 4, finalY + 4.5);
   doc.setFont("helvetica", "bold");
-  doc.text("Maharaja Inst. of Technology Mysore", sigRight + 4, finalY + 8.5);
+  doc.text(deptLabel.substring(0, 34), sigRight + 4, finalY + 8.5);
 
-  // Add Footers
   addFooters(doc);
 
-  // Save the PDF
-  const safeSessionId = String(session.session_id || "Session").replace(/[^a-zA-Z0-9]/g, '_');
-  const filename = `MITM_Session_${safeSessionId}_Detailed_Report.pdf`;
-  doc.save(filename);
+  const safeSessionId = String(sessionId).replace(/[^a-zA-Z0-9]/g, '_');
+  const safeFilterSlug = String(filterSlug).replace(/[^a-zA-Z0-9_]/g, '_');
+  doc.save(`MITM_Tracking_${safeSessionId}_Cycle_${cycleNumber}_${safeFilterSlug}.pdf`);
 };

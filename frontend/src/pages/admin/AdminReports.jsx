@@ -7,6 +7,7 @@ import {
 } from "lucide-react";
 import { generateDepartmentConsolidatedPdf, generateFacultyAppraisalPdf } from "../../utils/reportPdfEngine";
 import { exportDepartmentConsolidatedExcel, exportFacultyAppraisalExcel } from "../../utils/reportExcelEngine";
+import LoadingFallback from "../../components/ui/LoadingFallback";
 
 export default function AdminReports() {
   const [departments, setDepartments] = useState([]);
@@ -165,12 +166,7 @@ export default function AdminReports() {
   };
 
   if (loading) {
-    return (
-      <div style={{ padding: "40px", textAlign: "center", color: "#64748B" }}>
-        <Loader2 size={32} className="animate-spin" style={{ margin: "0 auto 12px auto" }} />
-        <p>Loading Institutional Reports Center...</p>
-      </div>
-    );
+    return <LoadingFallback message="Loading Institutional Reports Center..." fullScreen={false} />;
   }
 
   return (

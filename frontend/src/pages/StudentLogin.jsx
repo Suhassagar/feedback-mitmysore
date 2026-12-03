@@ -12,7 +12,7 @@ export default function StudentLogin() {
   const [isLoggingIn, setIsLoggingIn] = useState(false);
 
   const navigate = useNavigate();
-  const { checkSession } = useAuth();
+  const { checkSession, login } = useAuth();
 
   const handleSubmit = async (e) => {
     e.preventDefault();
@@ -30,11 +30,34 @@ export default function StudentLogin() {
       );
 
       if (res.data.success) {
-        await checkSession();
+        // Dual-Layer Auth: Store token in sessionStorage for iOS / Safari ITP resilience
+        if (res.data.token) {
+          sessionStorage.setItem('student_auth_token', res.data.token);
+        }
         sessionStorage.removeItem('feedback_student_seed');
         sessionStorage.removeItem('feedback_anonymity_acknowledged');
         sessionStorage.setItem('student_usn', cleanUsn);
         sessionStorage.setItem('active_feedback_session_id', cleanSessionId);
+        if (res.data.session?.current_cycle) {
+          sessionStorage.setItem('session_current_cycle', res.data.session.current_cycle);
+        }
+        if (res.data.session?.total_cycles) {
+          sessionStorage.setItem('session_total_cycles', res.data.session.total_cycles);
+        }
+
+        // Synchronously establish AuthContext state so ProtectedRoute never sees user == null
+        if (typeof login === 'function') {
+          login({
+            role: 'student',
+            usn: cleanUsn,
+            name: res.data.student?.name || cleanUsn,
+            dept_id: res.data.student?.dept_id,
+            session_id: cleanSessionId,
+            sem: res.data.session?.sem,
+            section: res.data.session?.section
+          });
+        }
+
         navigate("/feedback", { state: { session_id: cleanSessionId, usn: cleanUsn } });
       } else {
         setError(res.data.message || "Invalid credentials");

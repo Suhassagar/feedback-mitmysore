@@ -14,6 +14,8 @@ export default function ConfirmModal({
   isDestructive = true,
   isDanger,
   isLoading = false,
+  confirmDisabled = false,
+  children,
 }) {
   const handleClose = () => {
     if (typeof onClose === "function") onClose();
@@ -147,6 +149,11 @@ export default function ConfirmModal({
               {subtext}
             </p>
           )}
+          {children && (
+            <div style={{ marginTop: "14px" }}>
+              {children}
+            </div>
+          )}
         </div>
 
         {/* Actions */}
@@ -180,7 +187,7 @@ export default function ConfirmModal({
           <button
             type="button"
             onClick={onConfirm}
-            disabled={isLoading}
+            disabled={isLoading || confirmDisabled}
             style={{
               padding: "10px 20px",
               borderRadius: "10px",
@@ -189,7 +196,7 @@ export default function ConfirmModal({
               color: "#FFFFFF",
               fontWeight: "600",
               fontSize: "13.5px",
-              cursor: isLoading ? "not-allowed" : "pointer",
+              cursor: (isLoading || confirmDisabled) ? "not-allowed" : "pointer",
               boxShadow: isDangerous
                 ? "0 4px 12px rgba(220, 38, 38, 0.3)"
                 : "0 4px 12px rgba(37, 99, 235, 0.3)",
@@ -197,13 +204,13 @@ export default function ConfirmModal({
               alignItems: "center",
               gap: "6px",
               transition: "transform 0.15s, opacity 0.15s",
-              opacity: isLoading ? 0.7 : 1,
+              opacity: (isLoading || confirmDisabled) ? 0.5 : 1,
             }}
             onMouseEnter={(e) => {
-              if (!isLoading) e.currentTarget.style.transform = "translateY(-1px)";
+              if (!isLoading && !confirmDisabled) e.currentTarget.style.transform = "translateY(-1px)";
             }}
             onMouseLeave={(e) => {
-              if (!isLoading) e.currentTarget.style.transform = "translateY(0)";
+              if (!isLoading && !confirmDisabled) e.currentTarget.style.transform = "translateY(0)";
             }}
           >
             {isLoading ? "Processing..." : confirmText}

@@ -3,8 +3,8 @@ import { useNavigate } from "react-router-dom";
 import { toast } from "react-hot-toast";
 import { useAuth } from "../context/AuthContext";
 import apiClient from "../services/apiClient";
-import { BarChart, Bar, XAxis, YAxis, CartesianGrid, ResponsiveContainer, Tooltip as RechartsTooltip, PieChart, Pie, Cell } from "recharts";
-import { Star, BookOpen, Calendar, CheckCircle, TrendingUp, Download, Bell, Inbox, ChevronRight, BarChart3 } from "lucide-react";
+import { BarChart, Bar, LineChart, Line, XAxis, YAxis, CartesianGrid, ResponsiveContainer, Tooltip as RechartsTooltip, PieChart, Pie, Cell } from "recharts";
+import { Star, BookOpen, Calendar, CheckCircle, TrendingUp, TrendingDown, Download, Bell, Inbox, ChevronRight, BarChart3, Layers } from "lucide-react";
 import * as XLSX from "xlsx";
 import StudentRosterModal from "../features/faculty/components/StudentRosterModal";
 import EmptyState from "../components/ui/EmptyState";
@@ -15,6 +15,8 @@ export default function FacultyDashboard() {
   const [analytics, setAnalytics] = useState(null);
   const [loading, setLoading] = useState(true);
   const [selectedFilter, setSelectedFilter] = useState("all");
+  const [selectedCycle, setSelectedCycle] = useState("all");
+  const [cycleTrends, setCycleTrends] = useState(null);
   const [selectedCourseData, setSelectedCourseData] = useState(null);
   const [isRosterModalOpen, setIsRosterModalOpen] = useState(false);
 
@@ -26,11 +28,21 @@ export default function FacultyDashboard() {
         if (!faculty_id) return;
         
         let url = `/faculty-analytics/${faculty_id}`;
+        const queryParams = [];
         
         // If a specific section is selected, append query parameters
         if (selectedFilter !== "all") {
           const [course_id, sem, section] = selectedFilter.split("|");
-          url += `?course_id=${course_id}&sem=${sem}&section=${section}`;
+          queryParams.push(`course_id=${course_id}&sem=${sem}&section=${section}`);
+        }
+
+        // If a specific cycle is selected, append cycle parameter
+        if (selectedCycle !== "all") {
+          queryParams.push(`cycle=${selectedCycle}`);
+        }
+
+        if (queryParams.length > 0) {
+          url += `?${queryParams.join('&')}`;
         }
 
         const res = await apiClient.get(url, { withCredentials: true });
@@ -51,6 +63,27 @@ export default function FacultyDashboard() {
     };
     
     fetchAnalytics();
+  }, [selectedFilter, selectedCycle, user?.faculty_id]);
+
+  // Fetch 4-Cycle Longitudinal Trends
+  useEffect(() => {
+    const fetchTrends = async () => {
+      const faculty_id = user?.faculty_id;
+      if (!faculty_id) return;
+      try {
+        let url = `/faculty-analytics/${faculty_id}/cycle-trends`;
+        if (selectedFilter !== "all") {
+          const [course_id, sem, section] = selectedFilter.split("|");
+          url += `?course_id=${course_id}&sem=${sem}&section=${section}`;
+        }
+        const res = await apiClient.get(url, { withCredentials: true });
+        setCycleTrends(res.data);
+      } catch (err) {
+        console.warn("Failed to load cycle trends", err);
+      }
+    };
+
+    fetchTrends();
   }, [selectedFilter, user?.faculty_id]);
 
   const handleDownloadExcel = () => {
@@ -87,6 +120,25 @@ export default function FacultyDashboard() {
     XLSX.utils.book_append_sheet(wb, wsStats, "Overview");
     XLSX.utils.book_append_sheet(wb, wsSubjects, "Subjects");
     XLSX.utils.book_append_sheet(wb, wsQuestions, "Detailed Feedback");
+
+    // 4. Format 4-Cycle Progression Data (if available)
+    if (cycleTrends?.questions && cycleTrends.questions.length > 0) {
+      const cycleRows = [
+        ["Question ID", "Question Text", "Cycle 1 (Post IA-1)", "Cycle 2 (Post IA-2)", "Cycle 3 (Post IA-3)", "Cycle 4 (Sem-End)", "Cumulative Avg", "Progression Delta (Δ)"],
+        ...cycleTrends.questions.map(q => [
+          q.question_id,
+          q.question_text,
+          q.c1_avg,
+          q.c2_avg,
+          q.c3_avg,
+          q.c4_avg,
+          q.overall_avg,
+          q.delta >= 0 ? `+${q.delta}` : `${q.delta}`
+        ])
+      ];
+      const wsCycle = XLSX.utils.aoa_to_sheet(cycleRows);
+      XLSX.utils.book_append_sheet(wb, wsCycle, "4-Cycle Progression");
+    }
 
     // Generate Excel file
     let filename = `Feedback_Report_${analytics.profile?.name || 'Faculty'}.xlsx`;
@@ -276,12 +328,52 @@ export default function FacultyDashboard() {
           >
             <option value="all">🌍 All Assigned Classes</option>
             {(analytics.assignedSubjects || []).map((sub, idx) => (
-              <option key={idx} value={`${sub.course_id}|${sub.sem}|${sub.section}`}>
+              <option key={idx} value={`${sub.course_code || sub.course_id}|${sub.sem}|${sub.section}`}>
                 Sem {sub.sem} - Sec {sub.section} ({sub.course_name})
               </option>
             ))}
           </select>
         </div>
+      </div>
+
+      {/* Evaluation Cycle Filter Tabs */}
+      <div style={{
+        display: 'flex',
+        alignItems: 'center',
+        gap: '8px',
+        flexWrap: 'wrap',
+        marginBottom: '24px',
+        background: '#F1F5F9',
+        padding: '6px',
+        borderRadius: '12px',
+        width: 'fit-content'
+      }}>
+        {[
+          { id: 'all', label: 'Consolidated (All Cycles)' },
+          { id: '1', label: 'Cycle 1 (Post IA-1)' },
+          { id: '2', label: 'Cycle 2 (Post IA-2)' },
+          { id: '3', label: 'Cycle 3 (Post IA-3)' },
+          { id: '4', label: 'Cycle 4 (Semester-End)' }
+        ].map(tab => (
+          <button
+            key={tab.id}
+            onClick={() => setSelectedCycle(tab.id)}
+            style={{
+              padding: '8px 16px',
+              fontSize: '13px',
+              fontWeight: selectedCycle === tab.id ? 700 : 500,
+              color: selectedCycle === tab.id ? '#1D4ED8' : '#475569',
+              background: selectedCycle === tab.id ? '#FFFFFF' : 'transparent',
+              border: selectedCycle === tab.id ? '1px solid #BFDBFE' : '1px solid transparent',
+              borderRadius: '8px',
+              cursor: 'pointer',
+              boxShadow: selectedCycle === tab.id ? '0 1px 3px rgba(0,0,0,0.08)' : 'none',
+              transition: 'all 0.15s ease'
+            }}
+          >
+            {tab.label}
+          </button>
+        ))}
       </div>
 
       {/* 2-COLUMN LAYOUT GRID */}
@@ -323,6 +415,148 @@ export default function FacultyDashboard() {
             </div>
 
           </div>
+
+          {/* 4-CYCLE LONGITUDINAL PROGRESSION SECTION */}
+          {cycleTrends && (
+            <div style={{ background: 'white', borderRadius: '16px', padding: 'clamp(16px, 4vw, 32px)', border: '1px solid #E2E8F0', boxShadow: '0 4px 6px -1px rgba(0,0,0,0.05)', display: 'flex', flexDirection: 'column', gap: '24px' }}>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', flexWrap: 'wrap', gap: '12px' }}>
+                <div>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: '8px', marginBottom: '4px' }}>
+                    <span style={{ background: '#EFF6FF', color: '#1D4ED8', padding: '3px 8px', borderRadius: '6px', fontSize: '11px', fontWeight: 700, border: '1px solid #BFDBFE' }}>
+                      ACCREDITATION &amp; OUTCOMES
+                    </span>
+                    <h3 style={{ margin: 0, fontSize: '18px', fontWeight: 700, color: '#0F172A' }}>
+                      4-Cycle Longitudinal Progression
+                    </h3>
+                  </div>
+                  <p style={{ margin: 0, color: '#64748B', fontSize: '14px' }}>
+                    Apples-to-apples student evaluation trajectory across Internal Assessments (IA-1, IA-2, IA-3) and Semester-End Exit.
+                  </p>
+                </div>
+
+                {cycleTrends.summary?.net_improvement !== undefined && (
+                  <div style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    gap: '6px',
+                    background: cycleTrends.summary.net_improvement >= 0 ? '#DCFCE7' : '#FEF3C7',
+                    color: cycleTrends.summary.net_improvement >= 0 ? '#166534' : '#92400E',
+                    padding: '6px 14px',
+                    borderRadius: '20px',
+                    fontSize: '13px',
+                    fontWeight: 700,
+                    border: cycleTrends.summary.net_improvement >= 0 ? '1px solid #86EFAC' : '1px solid #FDE68A'
+                  }}>
+                    {cycleTrends.summary.net_improvement >= 0 ? <TrendingUp size={16} /> : <TrendingDown size={16} />}
+                    <span>Net Semester Delta: {cycleTrends.summary.net_improvement >= 0 ? `+${cycleTrends.summary.net_improvement}` : cycleTrends.summary.net_improvement}</span>
+                  </div>
+                )}
+              </div>
+
+              {/* 4 Cycle Cards Row */}
+              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))', gap: '14px' }}>
+                {(cycleTrends.cycles || []).map((c) => (
+                  <div key={c.cycle} style={{
+                    background: c.has_data ? '#F8FAFC' : '#FAFAFA',
+                    border: c.has_data ? '1px solid #CBD5E1' : '1px dashed #E2E8F0',
+                    borderRadius: '12px',
+                    padding: '16px',
+                    display: 'flex',
+                    flexDirection: 'column',
+                    gap: '6px'
+                  }}>
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                      <span style={{ fontSize: '11px', fontWeight: 700, color: '#64748B', textTransform: 'uppercase' }}>Cycle {c.cycle}</span>
+                      <span style={{ fontSize: '11px', background: c.has_data ? '#DCFCE7' : '#F1F5F9', color: c.has_data ? '#166534' : '#94A3B8', padding: '1px 6px', borderRadius: '6px', fontWeight: 600 }}>
+                        {c.has_data ? 'Recorded' : 'Upcoming'}
+                      </span>
+                    </div>
+                    <span style={{ fontSize: '13px', fontWeight: 600, color: '#0F172A' }}>{c.name}</span>
+                    <div style={{ display: 'flex', alignItems: 'baseline', gap: '4px', marginTop: '4px' }}>
+                      <span style={{ fontSize: '24px', fontWeight: 700, color: c.has_data ? '#0F172A' : '#94A3B8' }}>
+                        {c.has_data ? c.avg_rating.toFixed(2) : '—'}
+                      </span>
+                      {c.has_data && <span style={{ fontSize: '12px', color: '#64748B' }}>/ 5</span>}
+                    </div>
+                    <span style={{ fontSize: '11.5px', color: '#64748B' }}>
+                      {c.has_data ? `${c.total_feedback} responses` : 'Evaluation pending'}
+                    </span>
+                  </div>
+                ))}
+              </div>
+
+              {/* Progression Trendline Chart */}
+              {cycleTrends.trendline && cycleTrends.trendline.length > 0 && (
+                <div style={{ width: '100%', height: '260px', marginTop: '8px' }}>
+                  <ResponsiveContainer width="100%" height="100%">
+                    <LineChart data={cycleTrends.trendline} margin={{ top: 10, right: 30, left: 0, bottom: 5 }}>
+                      <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="#E2E8F0" />
+                      <XAxis dataKey="name" tick={{ fill: '#475569', fontSize: 12, fontWeight: 600 }} axisLine={false} tickLine={false} />
+                      <YAxis domain={[0, 5]} tick={{ fill: '#94A3B8', fontSize: 12 }} axisLine={false} tickLine={false} />
+                      <RechartsTooltip contentStyle={{ borderRadius: '12px', border: 'none', boxShadow: '0 10px 15px -3px rgb(0 0 0 / 0.1)', fontWeight: 600 }} />
+                      <Line type="monotone" dataKey="rating" name="Cycle Average" stroke="#2563EB" strokeWidth={3} dot={{ r: 6, fill: '#2563EB', strokeWidth: 2, stroke: '#FFFFFF' }} activeDot={{ r: 8 }} />
+                    </LineChart>
+                  </ResponsiveContainer>
+                </div>
+              )}
+
+              {/* Question-by-Question Progression Matrix */}
+              {cycleTrends.questions && cycleTrends.questions.length > 0 && (
+                <div style={{ marginTop: '12px' }}>
+                  <h4 style={{ margin: '0 0 12px 0', fontSize: '15px', fontWeight: 700, color: '#0F172A' }}>
+                    Standardized Question Progression Matrix (Longitudinal Delta)
+                  </h4>
+                  <div style={{ border: '1px solid #E2E8F0', borderRadius: '12px', overflowX: 'auto', WebkitOverflowScrolling: 'touch' }}>
+                    <table style={{ width: '100%', borderCollapse: 'collapse', textAlign: 'left', minWidth: '650px', fontSize: '13px' }}>
+                      <thead style={{ background: '#F8FAFC', borderBottom: '1px solid #E2E8F0' }}>
+                        <tr>
+                          <th style={{ padding: '12px 16px', color: '#475569', fontWeight: 700 }}>Questionnaire Metric</th>
+                          <th style={{ padding: '12px 14px', color: '#475569', fontWeight: 700, textAlign: 'center' }}>C1 (IA-1)</th>
+                          <th style={{ padding: '12px 14px', color: '#475569', fontWeight: 700, textAlign: 'center' }}>C2 (IA-2)</th>
+                          <th style={{ padding: '12px 14px', color: '#475569', fontWeight: 700, textAlign: 'center' }}>C3 (IA-3)</th>
+                          <th style={{ padding: '12px 14px', color: '#475569', fontWeight: 700, textAlign: 'center' }}>C4 (Exit)</th>
+                          <th style={{ padding: '12px 14px', color: '#475569', fontWeight: 700, textAlign: 'center' }}>Overall</th>
+                          <th style={{ padding: '12px 14px', color: '#475569', fontWeight: 700, textAlign: 'center' }}>Trajectory (Δ)</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {cycleTrends.questions.map((q, idx) => {
+                          const deltaNum = typeof q.delta === 'number' ? q.delta : parseFloat(q.delta) || 0;
+                          const isPositive = deltaNum > 0;
+                          const isNegative = deltaNum < 0;
+                          return (
+                            <tr key={idx} style={{ borderBottom: idx === cycleTrends.questions.length - 1 ? 'none' : '1px solid #F1F5F9', background: 'white' }}>
+                              <td style={{ padding: '12px 16px', fontWeight: 500, color: '#1E293B' }}>{q.question_text}</td>
+                              <td style={{ padding: '12px 14px', textAlign: 'center', color: '#475569' }}>{q.c1_avg}</td>
+                              <td style={{ padding: '12px 14px', textAlign: 'center', color: '#475569' }}>{q.c2_avg}</td>
+                              <td style={{ padding: '12px 14px', textAlign: 'center', color: '#475569' }}>{q.c3_avg}</td>
+                              <td style={{ padding: '12px 14px', textAlign: 'center', color: '#475569' }}>{q.c4_avg}</td>
+                              <td style={{ padding: '12px 14px', textAlign: 'center', fontWeight: 700, color: '#0F172A' }}>{q.overall_avg}</td>
+                              <td style={{ padding: '12px 14px', textAlign: 'center' }}>
+                                <span style={{
+                                  display: 'inline-flex',
+                                  alignItems: 'center',
+                                  gap: '2px',
+                                  padding: '2px 8px',
+                                  borderRadius: '6px',
+                                  fontSize: '12px',
+                                  fontWeight: 700,
+                                  background: isPositive ? '#DCFCE7' : isNegative ? '#FEE2E2' : '#F1F5F9',
+                                  color: isPositive ? '#166534' : isNegative ? '#991B1B' : '#64748B'
+                                }}>
+                                  {isPositive ? `+${deltaNum.toFixed(2)} ↗` : isNegative ? `${deltaNum.toFixed(2)} ↘` : '0.00 —'}
+                                </span>
+                              </td>
+                            </tr>
+                          );
+                        })}
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
 
           {/* Performance Metrics Bar Chart */}
           <div style={{ background: 'white', borderRadius: '16px', padding: 'clamp(16px, 4vw, 32px)', border: '1px solid #E2E8F0', boxShadow: '0 4px 6px -1px rgba(0,0,0,0.05)' }}>

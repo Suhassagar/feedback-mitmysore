@@ -221,6 +221,10 @@ const resetDepartmentFeedback = async (req, res) => {
   const trx = await db.transaction();
   try {
     await trx('global_student_feedback').whereRaw('UPPER(dept_id) = ?', [cleanDept]).del();
+    await trx('global_session_remarks').whereRaw('UPPER(dept_id) = ?', [cleanDept]).del().catch(() => {});
+    await trx('global_faculty_remarks').whereRaw('UPPER(dept_id) = ?', [cleanDept]).del().catch(() => {});
+    await trx('global_section_remarks').whereRaw('UPPER(dept_id) = ?', [cleanDept]).del().catch(() => {});
+    await trx('global_faculty_scorecards').whereRaw('UPPER(dept_id) = ?', [cleanDept]).del().catch(() => {});
     await trx('global_students').whereRaw('UPPER(dept_id) = ?', [cleanDept]).whereNotNull('session_id').update({ feedback_given: 'missing' });
 
     await trx.commit();
@@ -249,6 +253,9 @@ const resetDepartmentFaculty = async (req, res) => {
     await trx('global_student_feedback').whereRaw('UPPER(dept_id) = ?', [cleanDept]).del();
     await trx('global_assign').whereRaw('UPPER(dept_id) = ?', [cleanDept]).del();
     await trx('global_faculty_notes').whereRaw('UPPER(dept_id) = ?', [cleanDept]).del();
+    await trx('global_faculty_scorecards').whereRaw('UPPER(dept_id) = ?', [cleanDept]).del().catch(() => {});
+    await trx('global_faculty_remarks').whereRaw('UPPER(dept_id) = ?', [cleanDept]).del().catch(() => {});
+    await trx('global_section_remarks').whereRaw('UPPER(dept_id) = ?', [cleanDept]).del().catch(() => {});
     await trx('global_faculty').whereRaw('UPPER(dept_id) = ?', [cleanDept]).del();
     await trx('global_directory').where({ role: 'faculty' }).whereRaw('UPPER(dept_id) = ?', [cleanDept]).del();
     await trx('global_pending_faculty_registrations').whereRaw('UPPER(dept_id) = ?', [cleanDept]).del();
@@ -390,16 +397,27 @@ const purgeDepartmentData = async (req, res) => {
       await trx('global_directory').where({ dept_id }).del();
       // SECURITY & AUDIT COMPLIANCE: Preserve global_department_activity_logs for forensic immutability
       // Audit logs are intentionally retained so security investigations and compliance trails remain intact.
+      await trx('global_faculty_scorecards').where({ dept_id }).del().catch(() => {});
       await trx('global_session_remarks').where({ dept_id }).del();
       await trx('global_faculty_remarks').where({ dept_id }).del().catch(() => {});
+      await trx('global_section_remarks').where({ dept_id }).del().catch(() => {});
+      await trx('global_submission_deadletter').where({ dept_id }).del().catch(() => {});
+      await trx('global_feedback_questions').where({ dept_id }).del();
       await trx('global_course').where({ dept_id }).del();
       await trx('global_pending_faculty_registrations').where({ dept_id }).del();
       await trx('department').where({ dept_id }).del();
+
+      // Invalidate questions & department cache
+      cacheService.delPattern('questions:*');
+      cacheService.del('departments:active');
     } else {
       if (purgeSessions) {
         await trx('global_student_feedback').where({ dept_id }).del();
         await trx('global_session_remarks').where({ dept_id }).del();
         await trx('global_faculty_remarks').where({ dept_id }).del().catch(() => {});
+        await trx('global_section_remarks').where({ dept_id }).del().catch(() => {});
+        await trx('global_faculty_scorecards').where({ dept_id }).del().catch(() => {});
+        await trx('global_submission_deadletter').where({ dept_id }).del().catch(() => {});
         await trx('global_sessions').where({ dept_id }).del();
         await trx('global_students').where({ dept_id }).update({ session_id: null, feedback_given: 'missing' });
       }
@@ -407,6 +425,9 @@ const purgeDepartmentData = async (req, res) => {
         await trx('global_student_feedback').where({ dept_id }).del();
         await trx('global_assign').where({ dept_id }).del();
         await trx('global_faculty_notes').where({ dept_id }).del();
+        await trx('global_faculty_scorecards').where({ dept_id }).del().catch(() => {});
+        await trx('global_faculty_remarks').where({ dept_id }).del().catch(() => {});
+        await trx('global_section_remarks').where({ dept_id }).del().catch(() => {});
         await trx('global_faculty').where({ dept_id }).del();
         await trx('global_directory').where({ role: 'faculty', dept_id }).del();
         await trx('global_pending_faculty_registrations').where({ dept_id }).del();

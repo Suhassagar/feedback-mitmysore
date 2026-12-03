@@ -1,6 +1,10 @@
 {
   "rewrites": [
     {
+      "source": "/api/proxy/:path*",
+      "destination": "https://mit-feedback-api.onrender.com/:path*"
+    },
+    {
       "source": "/(.*)",
       "destination": "/"
     }

@@ -190,32 +190,38 @@ export const exportFacultyAppraisalExcel = ({
 };
 
 /**
- * OPTION 3: CONSOLIDATED SESSION FEEDBACK EXCEL WORKBOOK
+ * OPTION 3: CONSOLIDATED SESSION FEEDBACK EXCEL WORKBOOK (STANDARDIZED SECTION STACK)
  * Scoped strictly to session_id:
- * - Sheet 1: Session Demographics, KPI Overview & Student Turnout (%)
- * - Sheet 2: Faculty-by-Faculty Consolidated Scorecards
- * - Sheet 3: Question-by-Question Parameter Breakdown
+ * - Sheet 1: Faculty-by-Faculty Section Report (Criteria Averages Stacked Vertically)
+ * - Sheet 2: Section Comparative Matrix (Sections vs Faculty)
+ * - Sheet 3: Faculty Scorecards Summary
+ * - Sheet 4: Session Overview & Turnout Metrics
+ * - Sheet 5: 4-Cycle Semester Overview
  */
 export const exportSessionConsolidatedExcel = ({
   session = {},
   turnout = {},
   sessionOverallRating = "0.00",
   faculties = [],
-  questionBreakdown = [],
-  comparativeMatrix = [],
-  academicYear = "2025–2026"
+  sectionComparativeMatrix = [],
+  academicYear = "2025–2026",
+  cycleInfo = null
 }) => {
   const wb = XLSX.utils.book_new();
   const timestamp = new Date().toLocaleString("en-IN");
+  const isIndividualCycle = cycleInfo?.selected_cycle && cycleInfo.selected_cycle !== 'all';
+  const totalCycles = parseInt(cycleInfo?.total_cycles || session?.total_cycles, 10) || 4;
 
-  // Sheet 1: Master Detailed Question-by-Question Breakdown for Each Faculty (FIRST SHEET)
-  const granularQuestionData = [
+  // Sheet 1: Faculty-by-Faculty Section-Wise Breakdown (Standardized Stack)
+  const facultySectionRows = [
     ["MAHARAJA INSTITUTE OF TECHNOLOGY MYSORE"],
     [`DEPARTMENT OF ${(session.dept_name || session.dept_id || "ACADEMICS").toUpperCase()}`],
-    ["DETAILED FACULTY FEEDBACK EVALUATION REPORT"],
+    [isIndividualCycle ? `SESSION FEEDBACK SECTION REPORT — CYCLE ${cycleInfo.selected_cycle}` : `CONSOLIDATED ${totalCycles}-CYCLE SESSION SECTION REPORT`],
     ["Session ID", `#${session.session_id}`],
     ["Target Class Cohort", `Semester ${session.sem} — Section ${session.section || "A"}`],
     ["Academic Year", session.academic_year || academicYear],
+    ["Evaluation Stage", cycleInfo?.selected_cycle_name || `Cycle ${session.current_cycle || 1} of ${session.total_cycles || 4}`],
+    ["Session Overall Mean", `${sessionOverallRating} / 5.00 (${getPerformanceCategory(sessionOverallRating)})`],
     ["Generated On", timestamp],
     [],
     [
@@ -225,97 +231,114 @@ export const exportSessionConsolidatedExcel = ({
       "Designation",
       "Course Code",
       "Subject Title",
-      "Q#",
-      "Accreditation Section",
-      "Question Parameter Description",
-      "Average Rating (/5.00)",
+      "Accreditation Criteria / Section",
+      "Question Scope",
+      "Section Average (/5.00)",
       "Score %",
-      "Performance Grade"
+      "Benchmark Grade"
     ]
   ];
 
-  let qDetailCounter = 1;
+  let secRowCounter = 1;
   faculties.forEach((f) => {
-    const questionsToUse = (f.questions && f.questions.length > 0)
-      ? f.questions
-      : (questionBreakdown || []).map((qb, qbIdx) => ({
-          question_number: qb.question_number || qbIdx + 1,
-          question_text: qb.question_text,
-          question_heading: qb.question_heading,
-          avg_rating: f.avg_rating || "0.00",
-          score_percentage: f.score_percentage || ((parseFloat(f.avg_rating || 0) / 5) * 100).toFixed(1),
-          performance_category: f.performance_category || getPerformanceCategory(f.avg_rating)
-        }));
-
-    questionsToUse.forEach((q, qIdx) => {
-      const qRating = parseFloat(q.avg_rating || 0);
-      const qPct = q.score_percentage || ((qRating / 5) * 100).toFixed(1);
-      granularQuestionData.push([
-        qDetailCounter++,
+    const sectionsList = f.sections || [];
+    if (sectionsList.length === 0) {
+      const fRating = parseFloat(f.avg_rating || 0);
+      const fPct = f.score_percentage || ((fRating / 5) * 100).toFixed(1);
+      facultySectionRows.push([
+        secRowCounter++,
         f.faculty_id || "—",
         f.name || "Unknown",
         f.designation || "Faculty",
         f.course_code || "—",
         f.course_name || "—",
-        `Q${q.question_number || qIdx + 1}`,
-        q.question_heading || "General",
-        q.question_text || "Parameter",
-        qRating,
-        `${qPct}%`,
-        q.performance_category || getPerformanceCategory(q.avg_rating)
+        "Overall Faculty Evaluation",
+        "All",
+        fRating,
+        `${fPct}%`,
+        f.performance_category || getPerformanceCategory(f.avg_rating)
+      ]);
+      return;
+    }
+
+    sectionsList.forEach((sec) => {
+      const sRating = parseFloat(sec.avg_rating || 0);
+      const sPct = sec.score_percentage || ((sRating / 5) * 100).toFixed(1);
+      facultySectionRows.push([
+        secRowCounter++,
+        f.faculty_id || "—",
+        f.name || "Unknown",
+        f.designation || "Faculty",
+        f.course_code || "—",
+        f.course_name || "—",
+        sec.heading || "General Section",
+        sec.question_range || `${sec.questions_count || 0} Qs`,
+        sRating,
+        `${sPct}%`,
+        sec.performance_category || getPerformanceCategory(sec.avg_rating)
       ]);
     });
+
+    // Faculty Overall Summary Row directly after their sections
+    const overallNum = parseFloat(f.avg_rating || 0);
+    const overallPct = f.score_percentage || ((overallNum / 5) * 100).toFixed(1);
+    facultySectionRows.push([
+      "",
+      f.faculty_id || "—",
+      `${f.name || "Unknown"} (OVERALL)`,
+      "",
+      f.course_code || "—",
+      f.course_name || "—",
+      "OVERALL FACULTY AVERAGE",
+      "All Sections",
+      overallNum,
+      `${overallPct}%`,
+      f.performance_category || getPerformanceCategory(f.avg_rating)
+    ]);
+    facultySectionRows.push([]); // Blank visual separator before next faculty
   });
 
-  const wsGranular = createSafeSheet(granularQuestionData);
-  autoFitColumns(wsGranular, granularQuestionData);
-  XLSX.utils.book_append_sheet(wb, wsGranular, "Detailed Faculty Report");
+  const wsFacultySections = createSafeSheet(facultySectionRows);
+  autoFitColumns(wsFacultySections, facultySectionRows);
+  XLSX.utils.book_append_sheet(wb, wsFacultySections, "Faculty Section Report");
 
-  // Sheet 2: Advanced Comparative Matrix (Side-by-Side Faculty Comparison)
-  const matrixSource = (comparativeMatrix && comparativeMatrix.length > 0) ? comparativeMatrix : questionBreakdown;
-  if (matrixSource && matrixSource.length > 0) {
+  // Sheet 2: Section Comparative Matrix (Vertical Criteria Rows vs Faculty Columns)
+  if (sectionComparativeMatrix && sectionComparativeMatrix.length > 0) {
     const matrixHeader = [
       ["MAHARAJA INSTITUTE OF TECHNOLOGY MYSORE"],
-      ["MASTER COMPARATIVE EVALUATION MATRIX (ALL FACULTY MEMBERS)"],
+      ["SECTION-WISE COMPARATIVE MATRIX (ALL FACULTY MEMBERS)"],
       [`Session #${session.session_id} • Semester ${session.sem} Section ${session.section || "A"}`],
       [],
       [
-        "Q#",
-        "Accreditation Section",
-        "Evaluation Parameter / Question",
+        "Sec#",
+        "Accreditation Criteria / Section",
+        "Scope",
         ...faculties.map(f => `${f.name} (${f.course_code})`),
-        "Session Mean (/5.00)"
+        "Cohort Mean (/5.00)"
       ]
     ];
 
     const matrixData = [...matrixHeader];
 
-    matrixSource.forEach((q, idx) => {
+    sectionComparativeMatrix.forEach((sec, idx) => {
       const row = [
-        `Q${q.question_number || idx + 1}`,
-        q.question_heading || "General",
-        q.question_text
+        `S${sec.section_number || idx + 1}`,
+        sec.section_heading || "General Section",
+        sec.question_range || "—"
       ];
 
-      // Insert each faculty's specific score for this question
       faculties.forEach((f) => {
-        if (q.faculty_scores) {
-          const fs = q.faculty_scores.find(s => s.faculty_id === f.faculty_id && s.course_code === f.course_code);
-          row.push(fs ? parseFloat(fs.avg_rating || 0) : 0);
-        } else {
-          const foundQ = (f.questions || []).find(fq => fq.question_id === q.question_id);
-          row.push(foundQ ? parseFloat(foundQ.avg_rating || 0) : 0);
-        }
+        const fs = (sec.faculty_scores || []).find(s => s.faculty_id === f.faculty_id && s.course_code === f.course_code);
+        row.push(fs ? parseFloat(fs.avg_rating || 0) : 0);
       });
 
-      // Add overall session average for this question
-      row.push(parseFloat(q.session_avg || q.avg_rating || 0));
+      row.push(parseFloat(sec.session_avg || 0));
       matrixData.push(row);
     });
 
     const wsMatrix = createSafeSheet(matrixData);
     autoFitColumns(wsMatrix, matrixData);
-    XLSX.utils.book_append_sheet(wb, wsMatrix, "Comparative Faculty Matrix");
+    XLSX.utils.book_append_sheet(wb, wsMatrix, "Section Comparative Matrix");
   }
 
   // Sheet 3: Faculty Scorecards Overview Summary
@@ -365,49 +388,7 @@ export const exportSessionConsolidatedExcel = ({
   autoFitColumns(wsFaculty, facultyData);
   XLSX.utils.book_append_sheet(wb, wsFaculty, "Faculty Scorecards Summary");
 
-  // Sheet 4: Faculty Section-by-Section Performance Breakdown
-  const sectionData = [
-    [
-      "#",
-      "Faculty ID",
-      "Faculty Name",
-      "Designation",
-      "Course Code",
-      "Subject Title",
-      "Accreditation Section",
-      "Section Average (/5.00)",
-      "Score %",
-      "Rating Grade",
-      "Parameters Count"
-    ]
-  ];
-
-  let secCounter = 1;
-  faculties.forEach((f) => {
-    (f.sections || []).forEach((sec) => {
-      const sRating = parseFloat(sec.avg_rating || 0);
-      const sPct = sec.score_percentage || ((sRating / 5) * 100).toFixed(1);
-      sectionData.push([
-        secCounter++,
-        f.faculty_id || "—",
-        f.name || "Unknown",
-        f.designation || "Faculty",
-        f.course_code || "—",
-        f.course_name || "—",
-        sec.heading || "General Section",
-        sRating,
-        `${sPct}%`,
-        sec.performance_category || getPerformanceCategory(sec.avg_rating),
-        sec.questions_count || 0
-      ]);
-    });
-  });
-
-  const wsSections = createSafeSheet(sectionData);
-  autoFitColumns(wsSections, sectionData);
-  XLSX.utils.book_append_sheet(wb, wsSections, "Faculty Section Analysis");
-
-  // Sheet 5: Session Overview & Turnout Metrics
+  // Sheet 4: Session Overview & Turnout Metrics
   const overviewData = [
     ["MAHARAJA INSTITUTE OF TECHNOLOGY MYSORE"],
     [`DEPARTMENT OF ${(session.dept_name || session.dept_id || "ACADEMICS").toUpperCase()}`],
@@ -415,6 +396,7 @@ export const exportSessionConsolidatedExcel = ({
     ["Session ID", `#${session.session_id}`],
     ["Target Class Cohort", `Semester ${session.sem} — Section ${session.section || "A"}`],
     ["Academic Cycle", session.academic_year || academicYear],
+    ["Evaluation Stage", cycleInfo?.selected_cycle_name || `Cycle ${session.current_cycle || 1} of ${session.total_cycles || 4}`],
     ["Generated On", timestamp],
     [],
     ["AUDIT METRIC", "VALUE", "EVALUATION BENCHMARK"],
@@ -430,6 +412,137 @@ export const exportSessionConsolidatedExcel = ({
   autoFitColumns(wsOverview, overviewData);
   XLSX.utils.book_append_sheet(wb, wsOverview, "Session Overview & Turnout");
 
+  // Sheet 6: Dynamic Longitudinal Summary (if available)
+  if (cycleInfo?.cycles_summary && cycleInfo.cycles_summary.length > 0) {
+    const cycleOverviewData = [
+      ["MAHARAJA INSTITUTE OF TECHNOLOGY MYSORE"],
+      [`DEPARTMENT OF ${(session.dept_name || session.dept_id || "ACADEMICS").toUpperCase()}`],
+      [`${totalCycles}-CYCLE LONGITUDINAL EVALUATION OVERVIEW`],
+      ["Session ID", `#${session.session_id}`],
+      ["Target Cohort", `Sem ${session.sem} — Sec ${session.section || "A"}`],
+      ["Generated On", timestamp],
+      [],
+      ["Cycle Number", "Evaluation Stage", "Status", "Average Rating (/5.00)", "Total Student Submissions"],
+      ...cycleInfo.cycles_summary.map(c => [
+        `Cycle ${c.cycle}`,
+        c.name,
+        c.has_data ? "Recorded" : "Upcoming / Pending",
+        c.has_data ? c.avg_rating : "—",
+        c.has_data ? c.submissions_count : 0
+      ])
+    ];
+    const wsCycles = createSafeSheet(cycleOverviewData);
+    autoFitColumns(wsCycles, cycleOverviewData);
+    XLSX.utils.book_append_sheet(wb, wsCycles, `${totalCycles}-Cycle Semester Overview`);
+  }
+
   const safeSessionId = String(session.session_id || "Session").replace(/[^a-zA-Z0-9]/g, "_");
-  XLSX.writeFile(wb, `MITM_Session_${safeSessionId}_Detailed_Report.xlsx`);
+  const cycleTag = isIndividualCycle ? `_Cycle_${cycleInfo.selected_cycle}` : `_Consolidated_${totalCycles}Cycles`;
+  XLSX.writeFile(wb, `MITM_Session_${safeSessionId}${cycleTag}_Detailed_Report.xlsx`);
+};
+
+/**
+ * OPTION 4: STUDENT PARTICIPATION & DEFAULTER TRACKING EXCEL (.XLSX)
+ * Exports filtered student roster (Not Submitted / Missing / Pending / Done / All)
+ * with participation timestamps and cohort summary.
+ */
+export const exportStudentTrackingExcel = ({
+  sessionMeta = {},
+  cycleNumber = 1,
+  cycleName = "Evaluation",
+  filterLabel = "All Students",
+  filterSlug = "All",
+  students = [],
+  summaryCounts = {}
+}) => {
+  const wb = XLSX.utils.book_new();
+  const timestamp = new Date().toLocaleString("en-IN");
+  const sessionId = sessionMeta.session_id || "N/A";
+  const deptName = sessionMeta.dept_name || sessionMeta.dept_id || "Department";
+
+  const totalCount = summaryCounts.total ?? students.length;
+  const doneCount = summaryCounts.done ?? students.filter(s => s.status === 'done').length;
+  const pendingCount = summaryCounts.pending ?? students.filter(s => s.status === 'pending').length;
+  const missingCount = summaryCounts.missing ?? students.filter(s => s.status !== 'done' && s.status !== 'pending').length;
+  const turnoutPct = totalCount > 0 ? ((doneCount / totalCount) * 100).toFixed(1) : "0.0";
+
+  const formatTs = (ts) => {
+    if (!ts) return "—";
+    try {
+      return new Date(ts).toLocaleString("en-IN");
+    } catch {
+      return "—";
+    }
+  };
+
+  // Sheet 1: Student Tracking List
+  const listData = [
+    ["MAHARAJA INSTITUTE OF TECHNOLOGY MYSORE"],
+    [`DEPARTMENT OF ${String(deptName).toUpperCase()}`],
+    [`STUDENT PARTICIPATION TRACKING ROSTER — CYCLE ${cycleNumber} (${cycleName.toUpperCase()})`],
+    ["Session ID", `#${sessionId}`],
+    ["Target Cohort", `Semester ${sessionMeta.sem || "—"} — Section ${sessionMeta.section || "A"}`],
+    ["Filter Scope", filterLabel],
+    ["Cycle Turnout Rate", `${turnoutPct}% (${doneCount} of ${totalCount} Completed)`],
+    ["Exported On", timestamp],
+    [],
+    [
+      "#",
+      "Student USN",
+      "Student Name",
+      "Official Email",
+      "Semester",
+      "Section",
+      "Participation Status",
+      "First Login Time",
+      "Submitted Time"
+    ]
+  ];
+
+  students.forEach((st, idx) => {
+    const statusText = st.status === 'done'
+      ? "DONE"
+      : st.status === 'pending'
+        ? "IN-PROGRESS (PENDING)"
+        : "MISSING (NOT LOGGED IN)";
+    listData.push([
+      idx + 1,
+      st.usn || "—",
+      st.name || "Unknown Student",
+      st.email || "—",
+      st.sem || sessionMeta.sem || "—",
+      st.section || sessionMeta.section || "A",
+      statusText,
+      formatTs(st.first_login_at),
+      formatTs(st.completed_at)
+    ]);
+  });
+
+  const wsList = createSafeSheet(listData);
+  autoFitColumns(wsList, listData);
+  XLSX.utils.book_append_sheet(wb, wsList, "Student Tracking List");
+
+  // Sheet 2: Participation Summary
+  const summaryData = [
+    ["MAHARAJA INSTITUTE OF TECHNOLOGY MYSORE"],
+    ["CYCLE PARTICIPATION SUMMARY"],
+    ["Session ID", `#${sessionId}`],
+    ["Cycle", `Cycle ${cycleNumber} (${cycleName})`],
+    ["Export Filter Applied", filterLabel],
+    [],
+    ["METRIC", "COUNT", "PERCENTAGE"],
+    ["Total Enrolled Students", totalCount, "100.0%"],
+    ["Completed (Done)", doneCount, `${turnoutPct}%`],
+    ["In-Progress (Pending)", pendingCount, totalCount > 0 ? `${((pendingCount / totalCount) * 100).toFixed(1)}%` : "0.0%"],
+    ["Missing (Not Logged In)", missingCount, totalCount > 0 ? `${((missingCount / totalCount) * 100).toFixed(1)}%` : "0.0%"],
+    ["Records Included in This Export", students.length, totalCount > 0 ? `${((students.length / totalCount) * 100).toFixed(1)}%` : "0.0%"]
+  ];
+
+  const wsSummary = createSafeSheet(summaryData);
+  autoFitColumns(wsSummary, summaryData);
+  XLSX.utils.book_append_sheet(wb, wsSummary, "Participation Summary");
+
+  const safeSessionId = String(sessionId).replace(/[^a-zA-Z0-9]/g, "_");
+  const safeFilterSlug = String(filterSlug).replace(/[^a-zA-Z0-9_]/g, "_");
+  XLSX.writeFile(wb, `MITM_Tracking_${safeSessionId}_Cycle_${cycleNumber}_${safeFilterSlug}.xlsx`);
 };

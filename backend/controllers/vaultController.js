@@ -978,6 +978,8 @@ const getAuditStream = async (req, res) => {
  * POST /vault/logout - Terminate Vault Session
  */
 const logoutVault = async (req, res) => {
+  const operator = req.session?.vaultAuth?.username || 'Operator';
+  await logActivity(req, 'VAULT', 'LOGOUT', 'SECURITY', `Vault Operator (${operator}) terminated vault session`, 'SUCCESS');
   if (req.session?.vaultAuth) {
     delete req.session.vaultAuth;
   }

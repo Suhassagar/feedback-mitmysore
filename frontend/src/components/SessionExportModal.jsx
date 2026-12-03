@@ -8,6 +8,7 @@ import {
 import apiClient from "../services/apiClient";
 import { generateSessionConsolidatedPdf } from "../utils/reportPdfEngine";
 import { exportSessionConsolidatedExcel } from "../utils/reportExcelEngine";
+import { getCycleName } from "../utils/cycleLabels";
 
 export default function SessionExportModal({
   isOpen,
@@ -20,13 +21,19 @@ export default function SessionExportModal({
   const [fetchError, setFetchError] = useState(null);
   const [expandedFaculty, setExpandedFaculty] = useState(null);
   const [activeTab, setActiveTab] = useState("faculty"); // "faculty" | "matrix"
+  const [selectedCycle, setSelectedCycle] = useState("all"); // "all" | "1" | "2" | "3" | "4"
+
+  useEffect(() => {
+    setSelectedCycle("all");
+  }, [sessionId]);
 
   useEffect(() => {
     let isMounted = true;
     if (isOpen && sessionId) {
       setLoading(true);
       setFetchError(null);
-      apiClient.get(`/sessions/${sessionId}/report-data`, { withCredentials: true })
+      const url = `/sessions/${sessionId}/report-data` + (selectedCycle !== "all" ? `?cycle=${selectedCycle}` : "");
+      apiClient.get(url, { withCredentials: true })
         .then((res) => {
           if (isMounted) {
             setReportData(res.data);
@@ -44,7 +51,7 @@ export default function SessionExportModal({
     return () => {
       isMounted = false;
     };
-  }, [isOpen, sessionId]);
+  }, [isOpen, sessionId, selectedCycle]);
 
   if (!isOpen) return null;
 
@@ -53,7 +60,50 @@ export default function SessionExportModal({
   const overallRating = reportData?.sessionOverallRating || "0.00";
   const faculties = reportData?.faculties || [];
   const questionBreakdown = reportData?.questionBreakdown || [];
-  const comparativeMatrix = reportData?.comparativeMatrix || [];
+  const sectionComparativeMatrix = reportData?.sectionComparativeMatrix || [];
+
+  // Fallback builder if backend sectionComparativeMatrix isn't present
+  const resolvedSectionMatrix = sectionComparativeMatrix.length > 0
+    ? sectionComparativeMatrix
+    : (() => {
+        const uniqueHeadings = [];
+        const seen = new Set();
+        faculties.forEach(f => {
+          (f.sections || []).forEach(s => {
+            if (!seen.has(s.heading)) {
+              seen.add(s.heading);
+              uniqueHeadings.push(s.heading);
+            }
+          });
+        });
+        return uniqueHeadings.map((heading, idx) => {
+          let sum = 0;
+          let active = 0;
+          const facultyScores = faculties.map(f => {
+            const found = (f.sections || []).find(s => s.heading === heading);
+            const avg = found ? found.avg_rating : "0.00";
+            const num = parseFloat(avg);
+            if (num > 0) {
+              sum += num;
+              active += 1;
+            }
+            return {
+              faculty_id: f.faculty_id,
+              course_code: f.course_code,
+              avg_rating: avg
+            };
+          });
+          const mean = active > 0 ? (sum / active).toFixed(2) : "0.00";
+          const sample = faculties[0]?.sections?.find(s => s.heading === heading);
+          return {
+            section_number: idx + 1,
+            section_heading: heading,
+            question_range: sample?.question_range || "",
+            faculty_scores: facultyScores,
+            session_avg: mean
+          };
+        });
+      })();
 
   const turnoutPct = parseFloat(turnout.turnout_percentage || 0);
   const turnoutColor = turnoutPct >= 75 ? "#16A34A" : turnoutPct >= 40 ? "#2563EB" : "#D97706";
@@ -69,10 +119,11 @@ export default function SessionExportModal({
         sessionOverallRating: overallRating,
         faculties,
         questionBreakdown,
-        comparativeMatrix,
-        academicYear: session.academic_year || "2025–2026"
+        academicYear: session.academic_year || "2025–2026",
+        cycleInfo: reportData?.cycle_info
       });
-      toast.success(`Session #${sessionId} Detailed PDF downloaded successfully`);
+      const cycleLabel = reportData?.cycle_info?.selected_cycle_name || `Session #${sessionId}`;
+      toast.success(`${cycleLabel} PDF report downloaded successfully`);
     } catch (err) {
       console.error("PDF generation error:", err);
       toast.error("Failed to generate session PDF report");
@@ -91,10 +142,12 @@ export default function SessionExportModal({
         sessionOverallRating: overallRating,
         faculties,
         questionBreakdown,
-        comparativeMatrix,
-        academicYear: session.academic_year || "2025–2026"
+        sectionComparativeMatrix: resolvedSectionMatrix,
+        academicYear: session.academic_year || "2025–2026",
+        cycleInfo: reportData?.cycle_info
       });
-      toast.success(`Session #${sessionId} Detailed Excel downloaded successfully`);
+      const cycleLabel = reportData?.cycle_info?.selected_cycle_name || `Session #${sessionId}`;
+      toast.success(`${cycleLabel} Excel report downloaded successfully`);
     } catch (err) {
       console.error("Excel generation error:", err);
       toast.error("Failed to generate session Excel report");
@@ -161,7 +214,7 @@ export default function SessionExportModal({
                 Session Feedback Report
               </h3>
               <p style={{ margin: "2px 0 0 0", fontSize: "12.5px", color: "#64748B" }}>
-                Session #{sessionId} • {session.dept_name || session.dept_id || "Department"}
+                Session #{sessionId} • {reportData?.cycle_info?.selected_cycle_name || "Consolidated"} • {session.dept_name || session.dept_id || "Department"}
               </p>
             </div>
           </div>
@@ -199,6 +252,47 @@ export default function SessionExportModal({
 
         {/* Modal Body */}
         <div style={{ padding: "20px 24px", overflowY: "auto", flex: 1, display: "flex", flexDirection: "column", gap: "18px" }}>
+          {/* Dynamic Evaluation Cycle Filter Tabs (Adapts to 2, 3, or 4 cycles) */}
+          <div style={{
+            display: "flex",
+            alignItems: "center",
+            gap: "6px",
+            flexWrap: "wrap",
+            background: "#F1F5F9",
+            padding: "4px",
+            borderRadius: "10px"
+          }}>
+            {(() => {
+              const totalCycles = parseInt(session?.total_cycles || reportData?.cycle_info?.total_cycles, 10) || 4;
+              const tabs = [
+                { id: "all", label: `Consolidated (All ${totalCycles} Cycles)` },
+                ...Array.from({ length: totalCycles }, (_, i) => i + 1).map((cNum) => ({
+                  id: String(cNum),
+                  label: `Cycle ${cNum} (${getCycleName(cNum, totalCycles)})`
+                }))
+              ];
+              return tabs.map((tab) => (
+                <button
+                  key={tab.id}
+                  onClick={() => setSelectedCycle(tab.id)}
+                  style={{
+                    padding: "6px 12px",
+                    fontSize: "12px",
+                    fontWeight: selectedCycle === tab.id ? 700 : 500,
+                    borderRadius: "7px",
+                    border: selectedCycle === tab.id ? "1px solid #BFDBFE" : "1px solid transparent",
+                    cursor: "pointer",
+                    background: selectedCycle === tab.id ? "#ffffff" : "transparent",
+                    color: selectedCycle === tab.id ? "#1D4ED8" : "#475569",
+                    boxShadow: selectedCycle === tab.id ? "0 1px 3px rgba(0,0,0,0.08)" : "none",
+                    transition: "all 0.15s ease"
+                  }}
+                >
+                  {tab.label}
+                </button>
+              ));
+            })()}
+          </div>
           {loading ? (
             <div style={{ padding: "48px 0", textAlign: "center" }}>
               <Loader2 className="spinner" size={28} color="#2563EB" style={{ margin: "0 auto 12px auto" }} />
@@ -324,7 +418,7 @@ export default function SessionExportModal({
                       }}
                     >
                       <Users size={13} />
-                      Faculty Detail ({faculties.length})
+                      Faculty Section Stack ({faculties.length})
                     </button>
                     <button
                       onClick={() => setActiveTab("matrix")}
@@ -345,17 +439,17 @@ export default function SessionExportModal({
                       }}
                     >
                       <Table size={13} />
-                      Comparative Matrix
+                      Section Matrix
                     </button>
                   </div>
                   <span style={{ fontSize: "11px", color: "#64748B" }}>
-                    {activeTab === "faculty" ? "Click to view questions & section ratings" : "Side-by-side faculty comparison"}
+                    {activeTab === "faculty" ? "Click to inspect section-wise averages" : "Cross-faculty section comparison"}
                   </span>
                 </div>
 
                 {activeTab === "faculty" ? (
                   <div style={{
-                    maxHeight: "240px",
+                    maxHeight: "260px",
                     overflowY: "auto",
                     border: "1px solid #E2E8F0",
                     borderRadius: "10px",
@@ -402,7 +496,7 @@ export default function SessionExportModal({
                               <div style={{ display: "flex", flexDirection: "column", minWidth: 0, paddingRight: "8px" }}>
                                 <div style={{ display: "flex", alignItems: "center", gap: "6px" }}>
                                   <span style={{ fontSize: "13px", fontWeight: "600", color: "#1E293B", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
-                                    {f.name}
+                                    {idx + 1}. {f.name}
                                   </span>
                                   {f.designation && (
                                     <span style={{ fontSize: "11px", color: "#94A3B8", fontWeight: "400" }}>
@@ -433,133 +527,95 @@ export default function SessionExportModal({
                               </div>
                             </div>
 
-                            {/* Expanded Details Panel */}
+                            {/* Expanded Details Panel: Vertical Section-Wise Breakdown */}
                             {isExpanded && (
                               <div style={{
-                                padding: "12px 14px 14px 14px",
+                                padding: "10px 14px 14px 14px",
                                 background: "#F8FAFC",
                                 borderTop: "1px dashed #E2E8F0",
                                 display: "flex",
                                 flexDirection: "column",
-                                gap: "10px"
+                                gap: "8px"
                               }}>
-                                {/* Section Averages */}
-                                <div>
-                                  <div style={{ display: "flex", alignItems: "center", gap: "6px", marginBottom: "6px" }}>
+                                <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+                                  <div style={{ display: "flex", alignItems: "center", gap: "6px" }}>
                                     <Layers size={13} color="#475569" />
                                     <span style={{ fontSize: "10.5px", fontWeight: "700", textTransform: "uppercase", color: "#475569", letterSpacing: "0.5px" }}>
-                                      Accreditation Section Averages
+                                      Section-Wise Criteria Averages
                                     </span>
                                   </div>
-                                  <div style={{
-                                    display: "grid",
-                                    gridTemplateColumns: "repeat(auto-fit, minmax(120px, 1fr))",
-                                    gap: "6px"
-                                  }}>
-                                    {(f.sections || []).map((sec, sIdx) => {
+                                  <span style={{ fontSize: "10.5px", color: "#64748B", fontWeight: "500" }}>
+                                    {f.feedbacks_count || turnout.completed_students || 0} student evaluations
+                                  </span>
+                                </div>
+
+                                <div style={{
+                                  border: "1px solid #E2E8F0",
+                                  borderRadius: "8px",
+                                  background: "#ffffff",
+                                  overflow: "hidden"
+                                }}>
+                                  {(f.sections || []).length === 0 ? (
+                                    <div style={{ padding: "10px", fontSize: "11.5px", color: "#94A3B8", textAlign: "center" }}>
+                                      No section evaluations recorded yet.
+                                    </div>
+                                  ) : (
+                                    (f.sections || []).map((sec, sIdx) => {
                                       const sVal = parseFloat(sec.avg_rating || 0);
                                       const sPct = sec.score_percentage || ((sVal / 5) * 100).toFixed(1);
                                       const sColor = sVal >= 4.0 ? "#166534" : sVal >= 3.0 ? "#B45309" : "#B91C1C";
-                                      const sBg = sVal >= 4.0 ? "#F0FDF4" : sVal >= 3.0 ? "#FFFBEB" : "#FEF2F2";
-                                      const sBorder = sVal >= 4.0 ? "#DCFCE7" : sVal >= 3.0 ? "#FEF3C7" : "#FEE2E2";
+                                      const sBg = sVal >= 4.0 ? "#DCFCE7" : sVal >= 3.0 ? "#FEF3C7" : "#FEE2E2";
                                       return (
-                                        <div key={sIdx} style={{
-                                          padding: "6px 8px",
-                                          background: sBg,
-                                          border: `1px solid ${sBorder}`,
-                                          borderRadius: "8px",
-                                          display: "flex",
-                                          flexDirection: "column"
-                                        }}>
-                                          <span style={{
-                                            fontSize: "10px",
-                                            fontWeight: "600",
-                                            color: "#64748B",
-                                            whiteSpace: "nowrap",
-                                            overflow: "hidden",
-                                            textOverflow: "ellipsis"
-                                          }} title={sec.heading}>
-                                            {sec.heading}
-                                          </span>
-                                          <span style={{ fontSize: "12px", fontWeight: "700", color: sColor, marginTop: "2px" }}>
-                                            ★ {sec.avg_rating} <span style={{ fontSize: "10px", fontWeight: "500", color: "#64748B" }}>({sPct}%)</span>
-                                          </span>
-                                        </div>
-                                      );
-                                    })}
-                                  </div>
-                                </div>
-
-                                {/* Granular Question Breakdown */}
-                                {f.questions && f.questions.length > 0 && (
-                                  <div>
-                                    <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "6px", marginTop: "2px" }}>
-                                      <span style={{ fontSize: "10.5px", fontWeight: "700", textTransform: "uppercase", color: "#475569", letterSpacing: "0.5px" }}>
-                                        Question-Level Ratings ({f.questions.length} Items)
-                                      </span>
-                                      <span style={{ fontSize: "10px", color: "#94A3B8" }}>
-                                        {f.total_responses || f.feedbacks_count || 0} student evaluations
-                                      </span>
-                                    </div>
-                                    <div style={{
-                                      maxHeight: "140px",
-                                      overflowY: "auto",
-                                      border: "1px solid #E2E8F0",
-                                      borderRadius: "8px",
-                                      background: "#ffffff"
-                                    }}>
-                                      {f.questions.map((q, qIdx) => {
-                                        const qVal = parseFloat(q.avg_rating || 0);
-                                        const qPct = q.score_percentage || ((qVal / 5) * 100).toFixed(1);
-                                        const qColor = qVal >= 4.0 ? "#166534" : qVal >= 3.0 ? "#B45309" : "#B91C1C";
-                                        return (
-                                          <div
-                                            key={q.question_id || qIdx}
-                                            style={{
-                                              padding: "6px 10px",
-                                              display: "flex",
-                                              justifyContent: "space-between",
-                                              alignItems: "center",
-                                              gap: "8px",
-                                              borderBottom: qIdx < f.questions.length - 1 ? "1px solid #F8FAFC" : "none",
-                                              fontSize: "11px"
-                                            }}
-                                          >
-                                            <div style={{ display: "flex", alignItems: "baseline", gap: "6px", minWidth: 0 }}>
-                                              <span style={{
-                                                fontWeight: "700",
-                                                color: "#475569",
-                                                fontSize: "10px",
-                                                flexShrink: 0,
-                                                background: "#F1F5F9",
-                                                padding: "1px 5px",
-                                                borderRadius: "4px"
-                                              }}>
-                                                Q{q.question_number || qIdx + 1}
-                                              </span>
-                                              <span style={{
-                                                color: "#334155",
-                                                whiteSpace: "nowrap",
-                                                overflow: "hidden",
-                                                textOverflow: "ellipsis"
-                                              }} title={q.question_text}>
-                                                {q.question_text}
-                                              </span>
-                                            </div>
+                                        <div
+                                          key={sIdx}
+                                          style={{
+                                            padding: "7px 11px",
+                                            display: "flex",
+                                            justifyContent: "space-between",
+                                            alignItems: "center",
+                                            gap: "10px",
+                                            borderBottom: sIdx < f.sections.length - 1 ? "1px solid #F1F5F9" : "none",
+                                            fontSize: "11.5px"
+                                          }}
+                                        >
+                                          <div style={{ display: "flex", alignItems: "baseline", gap: "6px", minWidth: 0 }}>
                                             <span style={{
                                               fontWeight: "700",
-                                              color: qColor,
+                                              color: "#1E3A8A",
+                                              fontSize: "10px",
                                               flexShrink: 0,
+                                              background: "#EFF6FF",
+                                              padding: "1px 6px",
+                                              borderRadius: "4px"
+                                            }}>
+                                              Sec {sIdx + 1}
+                                            </span>
+                                            <span style={{ fontWeight: "600", color: "#1E293B", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }} title={sec.heading}>
+                                              {sec.heading}
+                                            </span>
+                                            {sec.question_range && (
+                                              <span style={{ fontSize: "10px", color: "#94A3B8", flexShrink: 0 }}>
+                                                ({sec.question_range})
+                                              </span>
+                                            )}
+                                          </div>
+                                          <div style={{ display: "flex", alignItems: "center", gap: "6px", flexShrink: 0 }}>
+                                            <span style={{
+                                              fontWeight: "700",
+                                              color: sColor,
+                                              background: sBg,
+                                              padding: "2px 7px",
+                                              borderRadius: "5px",
                                               fontSize: "11px"
                                             }}>
-                                              ★ {q.avg_rating} <span style={{ fontSize: "10px", fontWeight: "400", color: "#94A3B8" }}>({qPct}%)</span>
+                                              ★ {sec.avg_rating} ({sPct}%)
                                             </span>
                                           </div>
-                                        );
-                                      })}
-                                    </div>
-                                  </div>
-                                )}
+                                        </div>
+                                      );
+                                    })
+                                  )}
+                                </div>
                               </div>
                             )}
                           </div>
@@ -568,9 +624,9 @@ export default function SessionExportModal({
                     )}
                   </div>
                 ) : (
-                  /* Master Comparative Matrix Tab */
+                  /* Section Comparative Matrix Tab (Sections as Rows, Faculty as Columns) */
                   <div style={{
-                    maxHeight: "240px",
+                    maxHeight: "260px",
                     overflow: "auto",
                     border: "1px solid #E2E8F0",
                     borderRadius: "10px",
@@ -579,61 +635,65 @@ export default function SessionExportModal({
                     <table style={{ width: "100%", borderCollapse: "collapse", fontSize: "11px" }}>
                       <thead>
                         <tr style={{ background: "#F8FAFC", borderBottom: "1px solid #E2E8F0", position: "sticky", top: 0, zIndex: 1 }}>
-                          <th style={{ padding: "8px 10px", textAlign: "left", fontWeight: "700", color: "#475569", width: "40px" }}>Q#</th>
-                          <th style={{ padding: "8px 10px", textAlign: "left", fontWeight: "700", color: "#475569", minWidth: "170px" }}>Evaluation Parameter</th>
+                          <th style={{ padding: "8px 10px", textAlign: "left", fontWeight: "700", color: "#475569", width: "44px" }}>Sec#</th>
+                          <th style={{ padding: "8px 10px", textAlign: "left", fontWeight: "700", color: "#475569", minWidth: "170px" }}>Accreditation Criteria / Section</th>
                           {faculties.map((f, fIdx) => (
                             <th key={fIdx} style={{ padding: "8px 10px", textAlign: "center", fontWeight: "700", color: "#1E3A8A", minWidth: "95px" }}>
                               {f.name}<br /><span style={{ fontSize: "9.5px", fontWeight: "500", color: "#64748B" }}>({f.course_code})</span>
                             </th>
                           ))}
-                          <th style={{ padding: "8px 10px", textAlign: "center", fontWeight: "700", color: "#0F172A", width: "65px" }}>Class Mean</th>
+                          <th style={{ padding: "8px 10px", textAlign: "center", fontWeight: "700", color: "#0F172A", width: "70px" }}>Class Mean</th>
                         </tr>
                       </thead>
                       <tbody>
-                        {(comparativeMatrix.length > 0 ? comparativeMatrix : questionBreakdown).map((row, rIdx) => {
-                          const meanNum = parseFloat(row.session_avg || row.avg_rating || 0);
-                          return (
-                            <tr key={rIdx} style={{ borderBottom: "1px solid #F1F5F9" }}>
-                              <td style={{ padding: "7px 10px", fontWeight: "700", color: "#64748B" }}>Q{row.question_number || rIdx + 1}</td>
-                              <td style={{ padding: "7px 10px", color: "#1E293B" }}>
-                                <div style={{ fontWeight: "500", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis", maxWidth: "220px" }} title={row.question_text}>
-                                  {row.question_text}
-                                </div>
-                                <div style={{ fontSize: "9.5px", color: "#94A3B8" }}>{row.question_heading}</div>
-                              </td>
-                              {faculties.map((f, fIdx) => {
-                                let score = "0.00";
-                                if (row.faculty_scores) {
-                                  const match = row.faculty_scores.find(s => s.faculty_id === f.faculty_id && s.course_code === f.course_code);
-                                  if (match) score = match.avg_rating;
-                                } else {
-                                  const found = (f.questions || []).find(q => q.question_id === row.question_id);
-                                  if (found) score = found.avg_rating;
-                                }
-                                const scoreNum = parseFloat(score);
-                                const scoreColor = scoreNum >= 4.0 ? "#166534" : scoreNum >= 3.0 ? "#B45309" : "#B91C1C";
-                                const scoreBg = scoreNum >= 4.0 ? "#DCFCE7" : scoreNum >= 3.0 ? "#FEF3C7" : "#FEE2E2";
-                                return (
-                                  <td key={fIdx} style={{ padding: "7px 10px", textAlign: "center" }}>
-                                    <span style={{
-                                      fontSize: "11px",
-                                      fontWeight: "700",
-                                      color: scoreColor,
-                                      background: scoreBg,
-                                      padding: "2px 6px",
-                                      borderRadius: "5px"
-                                    }}>
-                                      {score}
-                                    </span>
-                                  </td>
-                                );
-                              })}
-                              <td style={{ padding: "7px 10px", textAlign: "center", fontWeight: "700", color: "#0F172A" }}>
-                                {meanNum.toFixed(2)}
-                              </td>
-                            </tr>
-                          );
-                        })}
+                        {resolvedSectionMatrix.length === 0 ? (
+                          <tr>
+                            <td colSpan={3 + faculties.length} style={{ padding: "16px", textAlign: "center", color: "#94A3B8" }}>
+                              No section breakdown available yet.
+                            </td>
+                          </tr>
+                        ) : (
+                          resolvedSectionMatrix.map((row, rIdx) => {
+                            const meanNum = parseFloat(row.session_avg || 0);
+                            return (
+                              <tr key={rIdx} style={{ borderBottom: "1px solid #F1F5F9" }}>
+                                <td style={{ padding: "7px 10px", fontWeight: "700", color: "#64748B" }}>S{row.section_number || rIdx + 1}</td>
+                                <td style={{ padding: "7px 10px", color: "#1E293B" }}>
+                                  <div style={{ fontWeight: "600", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis", maxWidth: "220px" }} title={row.section_heading}>
+                                    {row.section_heading}
+                                  </div>
+                                  {row.question_range && (
+                                    <div style={{ fontSize: "9.5px", color: "#94A3B8" }}>Scope: {row.question_range}</div>
+                                  )}
+                                </td>
+                                {faculties.map((f, fIdx) => {
+                                  const match = (row.faculty_scores || []).find(s => s.faculty_id === f.faculty_id && s.course_code === f.course_code);
+                                  const score = match ? match.avg_rating : "0.00";
+                                  const scoreNum = parseFloat(score);
+                                  const scoreColor = scoreNum >= 4.0 ? "#166534" : scoreNum >= 3.0 ? "#B45309" : "#B91C1C";
+                                  const scoreBg = scoreNum >= 4.0 ? "#DCFCE7" : scoreNum >= 3.0 ? "#FEF3C7" : "#FEE2E2";
+                                  return (
+                                    <td key={fIdx} style={{ padding: "7px 10px", textAlign: "center" }}>
+                                      <span style={{
+                                        fontSize: "11px",
+                                        fontWeight: "700",
+                                        color: scoreColor,
+                                        background: scoreBg,
+                                        padding: "2px 6px",
+                                        borderRadius: "5px"
+                                      }}>
+                                        {score}
+                                      </span>
+                                    </td>
+                                  );
+                                })}
+                                <td style={{ padding: "7px 10px", textAlign: "center", fontWeight: "700", color: "#0F172A" }}>
+                                  {meanNum.toFixed(2)}
+                                </td>
+                              </tr>
+                            );
+                          })
+                        )}
                       </tbody>
                     </table>
                   </div>

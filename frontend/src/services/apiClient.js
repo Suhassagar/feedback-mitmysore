@@ -18,7 +18,7 @@ const apiClient = axios.create({
   },
 });
 
-// Custom interceptor to bypass Brave's privacy mask
+// Custom interceptor to bypass Brave's privacy mask & attach dual-layer student token
 apiClient.interceptors.request.use(async (config) => {
   try {
     if (typeof navigator !== 'undefined' && navigator.brave && await navigator.brave.isBrave()) {
@@ -26,6 +26,19 @@ apiClient.interceptors.request.use(async (config) => {
     }
   } catch {
     // Ignore error if browser doesn't support it
+  }
+
+  // Dual-Layer Auth: Auto-attach student ephemeral token for Safari / iOS ITP resilience
+  try {
+    if (typeof window !== 'undefined' && window.sessionStorage) {
+      const studentToken = window.sessionStorage.getItem('student_auth_token');
+      if (studentToken) {
+        config.headers['X-Session-Token'] = studentToken;
+        config.headers['Authorization'] = `Bearer ${studentToken}`;
+      }
+    }
+  } catch {
+    // Ignore storage errors in restricted private browsing
   }
 
   return config;
@@ -54,10 +67,17 @@ apiClient.interceptors.response.use(
 
     if (!isAuthAttempt && error.response) {
       if (error.response.status === 401) {
-        console.warn("Unauthorized access - redirecting to login");
-        localStorage.removeItem('role');
-        localStorage.removeItem('dept_id');
-        window.location.href = '/';
+        console.warn("Unauthorized access");
+        // For student feedback evaluation, do not destroy in-memory progress with hard browser reload
+        const isStudentRoute = typeof window !== 'undefined' && (
+          window.location.pathname.startsWith('/feedback') ||
+          window.location.pathname.startsWith('/student')
+        );
+        if (!isStudentRoute) {
+          localStorage.removeItem('role');
+          localStorage.removeItem('dept_id');
+          window.location.href = '/';
+        }
       }
       if (error.response.status === 403) {
         console.warn("Forbidden access");

@@ -3,6 +3,29 @@ const { logActivity } = require('../utils/logger');
 const { sendFeedbackEmail } = require('../utils/emailService');
 const cacheService = require('../services/cacheService');
 
+function getCycleLabels(totalCycles = 4) {
+  const total = parseInt(totalCycles, 10) || 4;
+  if (total === 2) {
+    return {
+      1: "Mid-Term (Diagnostic)",
+      2: "Semester-End Exit Appraisal"
+    };
+  }
+  if (total === 3) {
+    return {
+      1: "Post IA-1 (Diagnostic)",
+      2: "Post IA-2 (Mid-Term)",
+      3: "Semester-End Exit Appraisal"
+    };
+  }
+  return {
+    1: "Post IA-1 (Diagnostic)",
+    2: "Post IA-2 (Mid-Term)",
+    3: "Post IA-3 (Pre-Final)",
+    4: "Semester-End Exit Appraisal"
+  };
+}
+
 //=========================================================
 // Create session
 //=========================================================
@@ -10,6 +33,14 @@ const createSession = async (req, res) => {
   let { session_id, dept_id, sem, section } = req.body;
   if (!session_id || !dept_id || !sem || !section) {
     return res.status(400).json({ error: "All fields are required" });
+  }
+
+  const rawTotalCycles = req.body.total_cycles;
+  const totalCycles = rawTotalCycles !== undefined && rawTotalCycles !== null && rawTotalCycles !== ''
+    ? parseInt(rawTotalCycles, 10)
+    : 4;
+  if (![2, 3, 4].includes(totalCycles)) {
+    return res.status(400).json({ error: "Total evaluation cycles must be 2, 3, or 4." });
   }
 
   // Multi-tenant authorization guard: Department users can only create sessions for their own department
@@ -40,15 +71,23 @@ const createSession = async (req, res) => {
       return res.status(400).json({ error: `Cannot create session: No students are currently registered in Sem ${sem} Section ${section}.` });
     }
 
-    // GATE 2: Faculty/Course Assignment Check
-    const assignments = await trx('global_assign')
-      .whereRaw('UPPER(dept_id) = ? AND sem = ? AND UPPER(TRIM(section)) = ?', [dept_id, sem, section])
+    // GATE 2: Faculty/Course Assignment Integrity Check
+    const validAssignments = await trx('global_assign as a')
+      .join('global_course as c', function() {
+        this.on(db.raw('UPPER(TRIM(a.course_code)) = UPPER(TRIM(c.course_code))'))
+          .andOn(db.raw('UPPER(TRIM(a.dept_id)) = UPPER(TRIM(c.dept_id))'));
+      })
+      .join('global_faculty as f', function() {
+        this.on(db.raw('UPPER(TRIM(a.faculty_id)) = UPPER(TRIM(f.faculty_id))'))
+          .andOn(db.raw('UPPER(TRIM(a.dept_id)) = UPPER(TRIM(f.dept_id))'));
+      })
+      .whereRaw('UPPER(TRIM(a.dept_id)) = ? AND a.sem = ? AND UPPER(TRIM(a.section)) = ?', [dept_id, sem, section])
       .count('* as count')
       .first();
 
-    if (!assignments || assignments.count === 0) {
+    if (!validAssignments || validAssignments.count === 0) {
       await trx.rollback();
-      return res.status(400).json({ error: `Cannot create session: No faculty have been assigned to teach Sem ${sem} Section ${section} yet.` });
+      return res.status(400).json({ error: `Cannot create session: No valid course or faculty assignments found for Sem ${sem} Section ${section}. Please ensure assigned courses and faculty exist in the department catalog.` });
     }
 
     // Check if an active session already exists
@@ -63,23 +102,42 @@ const createSession = async (req, res) => {
     }
 
     await trx('global_sessions').insert({
-      session_id, sem, section, dept_id, status: "active"
+      session_id, sem, section, dept_id, status: "active", total_cycles: totalCycles
     });
     
     // ACTIVE TRACKING: Bind all eligible students to this new session immediately
     await trx('global_students')
       .whereRaw('UPPER(dept_id) = ? AND sem = ? AND UPPER(TRIM(section)) = ?', [dept_id, sem, section])
       .update({ session_id, feedback_given: 'missing' });
+
+    // Initialize Cycle 1 tracking records as 'missing'
+    const eligibleStudents = await trx('global_students')
+      .whereRaw('UPPER(dept_id) = ? AND sem = ? AND UPPER(TRIM(section)) = ?', [dept_id, sem, section])
+      .select('usn');
+    
+    if (eligibleStudents.length > 0) {
+      const trackingBatch = eligibleStudents.map(st => ({
+        session_id,
+        dept_id,
+        student_usn: st.usn,
+        cycle_number: 1,
+        status: 'missing'
+      }));
+      await trx('global_student_cycle_tracking')
+        .insert(trackingBatch)
+        .onConflict(['session_id', 'student_usn', 'cycle_number'])
+        .ignore();
+    }
     
     // Write to Audit Log
     if (req.session?.role === 'department') {
-      await logActivity(req, dept_id, 'CREATE', 'SESSION', `Created feedback session ${session_id} for Sem ${sem} Sec ${section}`);
+      await logActivity(req, dept_id, 'CREATE', 'SESSION', `Created ${totalCycles}-cycle feedback session ${session_id} for Sem ${sem} Sec ${section}`);
     }
 
     await trx.commit();
     cacheService.delPattern('sessions:*');
     cacheService.delPattern('questions:session:*');
-    res.json({ message: "Session created" });
+    res.json({ message: "Session created", total_cycles: totalCycles });
   } catch (err) {
     await trx.rollback();
     console.error("Error creating session:", err);
@@ -106,10 +164,15 @@ const getSessions = async (req, res) => {
     if (dept_id) {
       query.where({ 's.dept_id': dept_id });
     }
+    query.where(function() {
+      this.where('s.is_archived', 0).orWhereNull('s.is_archived');
+    }).whereNot('s.status', 'archived');
     
     const sessions = await query
       .select(
         's.session_id', 's.sem', 's.section', 's.status', 's.dept_id',
+        's.current_cycle', 's.total_cycles',
+        's.cycle_1_ended_at', 's.cycle_2_ended_at', 's.cycle_3_ended_at', 's.cycle_4_ended_at',
         db.raw("DATE_FORMAT(s.created_at, '%Y-%m-%d %H:%i:%s') AS created_at"),
         db.raw(`(
           SELECT COUNT(*) FROM global_students st 
@@ -117,6 +180,10 @@ const getSessions = async (req, res) => {
             AND st.sem = s.sem 
             AND UPPER(TRIM(st.section)) = UPPER(TRIM(s.section))
         ) as total_students`),
+        db.raw(`(
+          SELECT COUNT(DISTINCT student_usn) FROM global_student_cycle_submissions csub
+          WHERE csub.session_id = s.session_id AND csub.cycle_number = COALESCE(s.current_cycle, 1)
+        ) as completed_students_current_cycle`),
         db.raw(`(
           SELECT COALESCE(
             NULLIF((SELECT COUNT(*) FROM global_students st WHERE st.session_id = s.session_id AND st.feedback_given = 'done'), 0),
@@ -131,10 +198,13 @@ const getSessions = async (req, res) => {
 
     const enriched = sessions.map(s => {
       const total = parseInt(s.total_students, 10) || 0;
-      const completed = parseInt(s.completed_students, 10) || 0;
+      const cycleCompleted = parseInt(s.completed_students_current_cycle, 10);
+      const completed = !isNaN(cycleCompleted) && s.completed_students_current_cycle !== null ? cycleCompleted : (parseInt(s.completed_students, 10) || 0);
       const turnout_pct = total > 0 ? parseFloat(((completed / total) * 100).toFixed(1)) : 0;
       return {
         ...s,
+        current_cycle: s.current_cycle || 1,
+        total_cycles: s.total_cycles || 4,
         total_students: total,
         completed_students: completed,
         turnout_pct
@@ -181,16 +251,86 @@ const endSession = async (req, res) => {
 };
 
 //=========================================================
-// Delete session
+// Toggle session status (Active <-> Inactive)
 //=========================================================
-const deleteSession = async (req, res) => {
+const toggleSessionStatus = async (req, res) => {
+  const session_id = req.params.id;
+  const dept_id = req.session.dept_id || req.body?.dept_id || req.query?.dept_id;
+
+  try {
+    const sessionQuery = db('global_sessions').where({ session_id });
+    if (dept_id) sessionQuery.andWhereRaw('UPPER(dept_id) = ?', [String(dept_id).trim().toUpperCase()]);
+    const session = await sessionQuery.first();
+
+    if (!session) {
+      return res.status(404).json({ error: "Session not found" });
+    }
+
+    if (session.is_archived || session.status === 'archived') {
+      return res.status(400).json({ error: "Cannot toggle status of an archived session. Restore it first." });
+    }
+
+    const newStatus = session.status === 'active' ? 'inactive' : 'active';
+
+    // If activating, verify no other active session exists for this sem and section
+    if (newStatus === 'active') {
+      const conflicting = await db('global_sessions')
+        .whereRaw('UPPER(dept_id) = ? AND sem = ? AND UPPER(TRIM(section)) = ? AND status = ?', 
+          [session.dept_id.toUpperCase(), session.sem, String(session.section).trim().toUpperCase(), 'active'])
+        .where(function() {
+          this.where('is_archived', 0).orWhereNull('is_archived');
+        })
+        .whereNot({ session_id })
+        .first();
+
+      if (conflicting) {
+        return res.status(400).json({ 
+          error: `An active session (${conflicting.session_id}) already exists for Sem ${session.sem} Section ${session.section}. Please set it to inactive first.` 
+        });
+      }
+    }
+
+    await db('global_sessions')
+      .where({ session_id, dept_id: session.dept_id })
+      .update({ status: newStatus });
+
+    if (req.session?.role === 'department') {
+      await logActivity(req, session.dept_id, 'UPDATE', 'SESSION', `Toggled session ${session_id} to ${newStatus}`);
+    }
+
+    cacheService.delPattern('sessions:*');
+    cacheService.delPattern('questions:session:*');
+
+    // Real-time WebSocket broadcast to all connected student & admin clients
+    const io = req.app?.get('io');
+    if (io) {
+      io.emit('SESSION_STATUS_CHANGED', {
+        session_id,
+        dept_id: session.dept_id,
+        sem: session.sem,
+        section: session.section,
+        status: newStatus
+      });
+    }
+
+    res.json({ success: true, session_id, status: newStatus, message: `Session status changed to ${newStatus}` });
+  } catch (err) {
+    console.error("Error toggling session status:", err);
+    res.status(500).json({ error: "Failed to toggle session status", details: err.message });
+  }
+};
+
+//=========================================================
+// Archive Session (Soft-delete: preserves 100% data)
+//=========================================================
+const archiveSession = async (req, res) => {
   const session_id = req.params.id;
   const dept_id = req.session.dept_id || req.query.dept_id || req.query.dept || req.body?.dept_id;
 
   const trx = await db.transaction();
   try {
     const sessionQuery = trx('global_sessions').where({ session_id });
-    if (dept_id) sessionQuery.andWhere({ dept_id });
+    if (dept_id) sessionQuery.andWhereRaw('UPPER(dept_id) = ?', [String(dept_id).trim().toUpperCase()]);
     const rows = await sessionQuery.forUpdate();
 
     if (rows.length === 0) {
@@ -198,27 +338,610 @@ const deleteSession = async (req, res) => {
       return res.status(404).json({ message: "Session not found" });
     }
 
-    const actualDeptId = rows[0].dept_id;
+    const session = rows[0];
+    const actualDeptId = session.dept_id;
 
-    // Clean up orphaned records to maintain data integrity
-    await trx('global_student_feedback').where({ session_id, dept_id: actualDeptId }).del();
-    await trx('global_session_remarks').where({ session_id, dept_id: actualDeptId }).del();
-    await trx('global_faculty_remarks').where({ session_id, dept_id: actualDeptId }).del().catch(() => {});
-    await trx('global_students').where({ session_id, dept_id: actualDeptId }).update({ session_id: null, feedback_given: 'missing' });
-    await trx('global_sessions').where({ session_id, dept_id: actualDeptId }).del();
-    
+    // SOFT DELETE: Preserve 100% of ratings, scorecards, remarks and AI data
+    await trx('global_sessions')
+      .where({ session_id, dept_id: actualDeptId })
+      .update({ 
+        is_archived: 1, 
+        status: 'archived',
+        archived_at: db.fn.now()
+      });
+
+    // Unbind students who had NOT finished feedback in this session so they are not trapped
+    await trx('global_students')
+      .where({ session_id, dept_id: actualDeptId })
+      .whereNot('feedback_given', 'done')
+      .update({ session_id: null, feedback_given: 'missing' });
+
     if (req.session?.role === 'department') {
-      await logActivity(req, actualDeptId, 'DELETE', 'SESSION', `Deleted feedback session ${session_id}`);
+      await logActivity(req, actualDeptId, 'ARCHIVE', 'SESSION', `Archived feedback session ${session_id}`);
     }
 
     await trx.commit();
     cacheService.delPattern('sessions:*');
     cacheService.delPattern('questions:session:*');
-    res.json({ message: "Session deleted successfully" });
+
+    const io = req.app?.get('io');
+    if (io) {
+      io.emit('SESSION_STATUS_CHANGED', {
+        session_id,
+        dept_id: actualDeptId,
+        status: 'archived'
+      });
+    }
+
+    res.json({ message: "Session archived successfully. All evaluation ratings and scorecards are preserved in the archive.", is_archived: true });
   } catch (err) {
     await trx.rollback();
-    console.error("Error deleting session:", err);
-    res.status(500).json({ message: "Error deleting session" });
+    console.error("Error archiving session:", err);
+    res.status(500).json({ message: "Error archiving session" });
+  }
+};
+
+// Backward-compatible alias for deleteSession
+const deleteSession = archiveSession;
+
+//=========================================================
+// Advance Session Cycle (Cycle 1 -> 2 -> 3 -> 4)
+//=========================================================
+const advanceSessionCycle = async (req, res) => {
+  const { session_id } = req.params;
+  const dept_id = req.session?.dept_id || req.body?.dept_id;
+
+  try {
+    const session = await db('global_sessions').where({ session_id }).first();
+    if (!session) {
+      return res.status(404).json({ success: false, error: "Session not found." });
+    }
+
+    if (dept_id && session.dept_id.toUpperCase() !== dept_id.toUpperCase()) {
+      return res.status(403).json({ success: false, error: "Unauthorized access to this session." });
+    }
+
+    if (session.status !== 'active' || session.is_archived) {
+      return res.status(400).json({ success: false, error: "Only active, non-archived sessions can advance cycles." });
+    }
+
+    const currentCycle = parseInt(session.current_cycle, 10) || 1;
+    const totalCycles = parseInt(session.total_cycles, 10) || 4;
+
+    if (currentCycle >= totalCycles) {
+      return res.status(400).json({ 
+        success: false, 
+        error: `Session has already reached the maximum of ${totalCycles} cycles.` 
+      });
+    }
+
+    const nextCycle = currentCycle + 1;
+    const endedAtCol = `cycle_${currentCycle}_ended_at`;
+
+    let reintegratedCount = 0;
+
+    await db.transaction(async (trx) => {
+      // 0. Capture pre-advance snapshot of student completion states for forensic rollback
+      const studentsSnapshot = await trx('global_students')
+        .whereRaw('UPPER(dept_id) = ? AND sem = ? AND UPPER(TRIM(section)) = ?', [
+          session.dept_id.toUpperCase(),
+          session.sem,
+          session.section.toUpperCase()
+        ])
+        .select('usn', 'feedback_given');
+
+      const turnoutCountRow = await trx('global_student_cycle_submissions')
+        .where({ session_id, cycle_number: currentCycle })
+        .countDistinct('student_usn as count')
+        .first();
+      const turnoutStr = `${turnoutCountRow?.count || 0}/${studentsSnapshot.length}`;
+
+      await trx('global_session_cycle_checkpoints').insert({
+        session_id,
+        dept_id: session.dept_id,
+        from_cycle: currentCycle,
+        to_cycle: nextCycle,
+        turnout_at_advance: turnoutStr,
+        snapshot_payload: JSON.stringify(studentsSnapshot)
+      }).catch(e => console.warn("Notice: checkpoint logging warning:", e.message));
+
+      // 1. Stamp ended_at for current cycle, increment current_cycle
+      const updateData = {
+        current_cycle: nextCycle,
+        [endedAtCol]: trx.fn.now()
+      };
+      await trx('global_sessions').where({ session_id }).update(updateData);
+
+      // 2. Cycle-Isolated Transition:
+      // A) Freeze Cycle N history: finalize any unfinished 'pending' in Cycle N as 'missing'
+      await trx('global_student_cycle_tracking')
+        .where({ session_id, cycle_number: currentCycle, status: 'pending' })
+        .update({ status: 'missing' });
+
+      // B) Initialize Cycle N+1: all eligible students start afresh as 'missing' (NEVER blanket 'pending')
+      const allEligibleStudents = await trx('global_students')
+        .whereRaw('UPPER(dept_id) = ? AND sem = ? AND UPPER(TRIM(section)) = ?', [
+          session.dept_id.toUpperCase(),
+          session.sem,
+          session.section.toUpperCase()
+        ])
+        .select('usn');
+
+      if (allEligibleStudents.length > 0) {
+        const nextCycleTrackingBatch = allEligibleStudents.map(st => ({
+          session_id,
+          dept_id: session.dept_id,
+          student_usn: st.usn,
+          cycle_number: nextCycle,
+          status: 'missing'
+        }));
+        await trx('global_student_cycle_tracking')
+          .insert(nextCycleTrackingBatch)
+          .onConflict(['session_id', 'student_usn', 'cycle_number'])
+          .merge({
+            status: 'missing',
+            first_login_at: null,
+            completed_at: null
+          });
+      }
+
+      // Reset global_students active feedback state for the new cycle to 'missing'
+      await trx('global_students')
+        .whereRaw('UPPER(dept_id) = ? AND sem = ? AND UPPER(TRIM(section)) = ?', [
+          session.dept_id.toUpperCase(),
+          session.sem,
+          session.section.toUpperCase()
+        ])
+        .update({
+          feedback_given: 'missing'
+        });
+
+      // 3. Check if there are any shelved submissions for nextCycle to re-integrate
+      const shelved = await trx('global_shelved_cycle_submissions')
+        .where({ session_id, cycle_number: nextCycle, reintegrated_at: null });
+
+      if (shelved && shelved.length > 0) {
+        for (const item of shelved) {
+          try {
+            const parsed = JSON.parse(item.raw_feedback_payload);
+            if (Array.isArray(parsed) && parsed.length > 0) {
+              await trx('global_student_feedback').insert(parsed);
+            }
+            await trx('global_student_cycle_submissions')
+              .insert({
+                session_id,
+                dept_id: session.dept_id,
+                student_usn: item.student_usn,
+                cycle_number: nextCycle,
+                submission_id: item.submission_id || `RESTORED_${Date.now()}`
+              })
+              .onConflict(['session_id', 'student_usn', 'cycle_number'])
+              .ignore();
+
+            await trx('global_students')
+              .where({ usn: item.student_usn, dept_id: session.dept_id })
+              .update({ feedback_given: 'done' });
+
+            await trx('global_student_cycle_tracking')
+              .where({ session_id, student_usn: item.student_usn, cycle_number: nextCycle })
+              .update({ status: 'done', completed_at: trx.fn.now() });
+
+            reintegratedCount++;
+          } catch (e) {
+            console.warn("Failed to parse shelved submission:", e);
+          }
+        }
+        await trx('global_shelved_cycle_submissions')
+          .where({ session_id, cycle_number: nextCycle })
+          .update({ reintegrated_at: trx.fn.now() });
+      }
+
+      // 4. Log audit action
+      const userType = req.session?.adminId ? 'ADMIN' : 'DEPARTMENT';
+      await trx('global_department_activity_logs').insert({
+        dept_id: session.dept_id,
+        action_type: 'CYCLE_ADVANCE',
+        entity: userType,
+        description: `Advanced feedback session ${session_id} (Sem ${session.sem} Sec ${session.section}) from Cycle ${currentCycle} to Cycle ${nextCycle}` + (reintegratedCount > 0 ? ` (${reintegratedCount} shelved submissions re-integrated)` : ''),
+        status: 'SUCCESS'
+      });
+    });
+
+    // Invalidate caches
+    cacheService.delPattern('sessions:*');
+    cacheService.delPattern('analytics:*');
+    cacheService.delPattern('questions:session:*');
+
+    // Real-time broadcast
+    const io = req.app?.get('io');
+    if (io) {
+      io.emit('SESSION_CYCLE_ADVANCED', {
+        session_id,
+        dept_id: session.dept_id,
+        previous_cycle: currentCycle,
+        new_cycle: nextCycle,
+        reintegrated_count: reintegratedCount,
+        timestamp: new Date().toISOString()
+      });
+    }
+
+    res.json({
+      success: true,
+      message: `Session advanced from Cycle ${currentCycle} to Cycle ${nextCycle}. All students are now eligible to evaluate for Cycle ${nextCycle}.` + (reintegratedCount > 0 ? ` ${reintegratedCount} previously shelved evaluation(s) were automatically re-integrated.` : ''),
+      current_cycle: nextCycle,
+      total_cycles: totalCycles,
+      reintegrated_count: reintegratedCount
+    });
+  } catch (err) {
+    console.error("Error advancing session cycle:", err);
+    res.status(500).json({ success: false, error: "Internal server error while advancing cycle." });
+  }
+};
+
+//=========================================================
+// Preview Session Cycle Rollback (Data Integrity Check)
+//=========================================================
+const getCycleRollbackPreview = async (req, res) => {
+  const { session_id } = req.params;
+  const dept_id = req.session?.dept_id || req.query?.dept_id;
+
+  try {
+    const session = await db('global_sessions').where({ session_id }).first();
+    if (!session) {
+      return res.status(404).json({ success: false, error: "Session not found." });
+    }
+
+    if (dept_id && session.dept_id.toUpperCase() !== dept_id.toUpperCase()) {
+      return res.status(403).json({ success: false, error: "Unauthorized access to this session." });
+    }
+
+    const currentCycle = parseInt(session.current_cycle, 10) || 1;
+    if (currentCycle <= 1) {
+      return res.status(400).json({ success: false, error: "Session is already at Cycle 1. Cannot rollback further." });
+    }
+
+    const previousCycle = currentCycle - 1;
+
+    // Check how many students have submitted for the current cycle
+    const currentSubmissions = await db('global_student_cycle_submissions')
+      .where({ session_id, cycle_number: currentCycle })
+      .countDistinct('student_usn as count')
+      .first();
+
+    const submissionCount = parseInt(currentSubmissions?.count || 0, 10);
+
+    // Get total students
+    const totalStudentsRow = await db('global_students')
+      .whereRaw('UPPER(dept_id) = ? AND sem = ? AND UPPER(TRIM(section)) = ?', [
+        session.dept_id.toUpperCase(),
+        session.sem,
+        session.section.toUpperCase()
+      ])
+      .count('usn as count')
+      .first();
+
+    const totalStudents = parseInt(totalStudentsRow?.count || 0, 10);
+
+    res.json({
+      success: true,
+      session_id,
+      current_cycle: currentCycle,
+      previous_cycle: previousCycle,
+      current_cycle_submissions: submissionCount,
+      total_students: totalStudents,
+      can_clean_revert: submissionCount === 0
+    });
+  } catch (err) {
+    console.error("Error fetching rollback preview:", err);
+    res.status(500).json({ success: false, error: "Failed to generate rollback preview." });
+  }
+};
+
+//=========================================================
+// Revert / Rollback Session Cycle (Timeless State Machine)
+//=========================================================
+const revertSessionCycle = async (req, res) => {
+  const { session_id } = req.params;
+  const dept_id = req.session?.dept_id || req.body?.dept_id;
+  const reason = req.body?.reason || "Premature cycle advance";
+
+  try {
+    const session = await db('global_sessions').where({ session_id }).first();
+    if (!session) {
+      return res.status(404).json({ success: false, error: "Session not found." });
+    }
+
+    if (dept_id && session.dept_id.toUpperCase() !== dept_id.toUpperCase()) {
+      return res.status(403).json({ success: false, error: "Unauthorized access to this session." });
+    }
+
+    if (session.is_archived) {
+      return res.status(400).json({ success: false, error: "Archived sessions cannot be reverted." });
+    }
+
+    const currentCycle = parseInt(session.current_cycle, 10) || 1;
+    if (currentCycle <= 1) {
+      return res.status(400).json({ success: false, error: "Session is already at Cycle 1. Cannot rollback further." });
+    }
+
+    const previousCycle = currentCycle - 1;
+    const endedAtCol = `cycle_${previousCycle}_ended_at`;
+
+    let shelvedCount = 0;
+
+    await db.transaction(async (trx) => {
+      // 1. Check if any student submitted for currentCycle
+      const currentSubs = await trx('global_student_cycle_submissions')
+        .where({ session_id, cycle_number: currentCycle });
+
+      shelvedCount = currentSubs.length;
+
+      if (shelvedCount > 0) {
+        // Shelve existing submissions into global_shelved_cycle_submissions
+        for (const sub of currentSubs) {
+          const feedbackRows = await trx('global_student_feedback')
+            .where({ session_id, cycle_number: currentCycle, submission_id: sub.submission_id });
+
+          await trx('global_shelved_cycle_submissions').insert({
+            session_id,
+            dept_id: session.dept_id,
+            cycle_number: currentCycle,
+            student_usn: sub.student_usn,
+            submission_id: sub.submission_id,
+            raw_feedback_payload: JSON.stringify(feedbackRows)
+          });
+
+          // Delete from active feedback so scorecards don't count them while shelved
+          await trx('global_student_feedback')
+            .where({ session_id, cycle_number: currentCycle, submission_id: sub.submission_id })
+            .del();
+        }
+
+        // Delete from active cycle submissions
+        await trx('global_student_cycle_submissions')
+          .where({ session_id, cycle_number: currentCycle })
+          .del();
+      }
+
+      // 2. Decrement current_cycle & clear ended_at
+      await trx('global_sessions').where({ session_id }).update({
+        current_cycle: previousCycle,
+        [endedAtCol]: null
+      });
+
+      // Clean up cycle tracking for the reverted cycle
+      await trx('global_student_cycle_tracking')
+        .where({ session_id, cycle_number: currentCycle })
+        .del();
+
+      // 3. Restore student eligibility:
+      // Students who completed previousCycle remain 'done'.
+      // Students who have not completed previousCycle become 'missing'.
+      const completedStudentsPrev = await trx('global_student_cycle_submissions')
+        .where({ session_id, cycle_number: previousCycle })
+        .select('student_usn');
+      
+      const completedUsns = new Set(completedStudentsPrev.map(r => r.student_usn.toUpperCase()));
+
+      const allStudents = await trx('global_students')
+        .whereRaw('UPPER(dept_id) = ? AND sem = ? AND UPPER(TRIM(section)) = ?', [
+          session.dept_id.toUpperCase(),
+          session.sem,
+          session.section.toUpperCase()
+        ])
+        .select('usn');
+
+      for (const st of allStudents) {
+        const isDone = completedUsns.has(st.usn.toUpperCase());
+        await trx('global_students')
+          .where({ usn: st.usn, dept_id: session.dept_id })
+          .update({
+            feedback_given: isDone ? 'done' : 'missing'
+          });
+      }
+
+      // 4. Mark checkpoint record if present
+      await trx('global_session_cycle_checkpoints')
+        .where({ session_id, to_cycle: currentCycle })
+        .update({
+          reverted_at: trx.fn.now(),
+          reverted_by: req.session?.username || req.session?.dept_id || 'COORDINATOR'
+        }).catch(() => {});
+
+      // 5. Write audit log
+      const detail = shelvedCount > 0
+        ? `Rolled back session ${session_id} from Cycle ${currentCycle} to Cycle ${previousCycle}. ${shelvedCount} submissions safely shelved for later re-integration. (Reason: ${reason})`
+        : `Rolled back session ${session_id} from Cycle ${currentCycle} to Cycle ${previousCycle} cleanly with 0 submissions affected. (Reason: ${reason})`;
+
+      await trx('global_department_activity_logs').insert({
+        dept_id: session.dept_id,
+        action_type: 'CYCLE_ROLLBACK',
+        entity: req.session?.role === 'admin' ? 'ADMIN' : 'DEPARTMENT',
+        description: detail,
+        status: 'SUCCESS'
+      });
+    });
+
+    // Invalidate caches
+    cacheService.delPattern('sessions:*');
+    cacheService.delPattern('analytics:*');
+    cacheService.delPattern('questions:session:*');
+
+    // Real-time broadcast
+    const io = req.app?.get('io');
+    if (io) {
+      io.emit('SESSION_CYCLE_REVERTED', {
+        session_id,
+        dept_id: session.dept_id,
+        from_cycle: currentCycle,
+        to_cycle: previousCycle,
+        shelved_count: shelvedCount,
+        timestamp: new Date().toISOString()
+      });
+    }
+
+    res.json({
+      success: true,
+      message: `Session successfully reverted from Cycle ${currentCycle} to Cycle ${previousCycle}.` + 
+        (shelvedCount > 0 ? ` ${shelvedCount} student evaluation(s) were safely shelved and will be re-integrated when Cycle ${currentCycle} is re-opened.` : ''),
+      current_cycle: previousCycle,
+      shelved_count: shelvedCount
+    });
+  } catch (err) {
+    console.error("Error reverting session cycle:", err);
+    res.status(500).json({ success: false, error: "Internal server error while reverting cycle." });
+  }
+};
+
+//=========================================================
+// Get Archived Sessions
+//=========================================================
+const getArchivedSessions = async (req, res) => {
+  try {
+    const dept_id = req.session.dept_id || req.query.dept || req.query.dept_id;
+    const query = db('global_sessions as s');
+    if (dept_id) {
+      query.whereRaw('UPPER(s.dept_id) = ?', [String(dept_id).trim().toUpperCase()]);
+    }
+    query.where(function() {
+      this.where('s.is_archived', 1).orWhere('s.status', 'archived');
+    });
+
+    const sessions = await query
+      .select(
+        's.session_id', 's.sem', 's.section', 's.status', 's.dept_id', 's.is_archived',
+        db.raw("DATE_FORMAT(s.created_at, '%Y-%m-%d %H:%i:%s') AS created_at"),
+        db.raw("DATE_FORMAT(s.archived_at, '%Y-%m-%d %H:%i:%s') AS archived_at"),
+        db.raw(`(
+          SELECT COUNT(*) FROM global_students st 
+          WHERE UPPER(st.dept_id) = UPPER(s.dept_id) 
+            AND st.sem = s.sem 
+            AND UPPER(TRIM(st.section)) = UPPER(TRIM(s.section))
+        ) as total_students`),
+        db.raw(`(
+          SELECT COALESCE(
+            NULLIF((SELECT COUNT(*) FROM global_students st WHERE st.session_id = s.session_id AND st.feedback_given = 'done'), 0),
+            (SELECT COALESCE(MAX(ROUND(sc.ratings_count / NULLIF((SELECT COUNT(*) FROM global_feedback_questions q WHERE UPPER(q.dept_id) = UPPER(s.dept_id)), 0))), 0)
+             FROM global_faculty_scorecards sc WHERE sc.session_id = s.session_id AND UPPER(sc.dept_id) = UPPER(s.dept_id)),
+            0
+          )
+        ) as completed_students`)
+      )
+      .orderBy('s.archived_at', 'desc')
+      .orderBy('s.created_at', 'desc');
+
+    const enriched = sessions.map(s => {
+      const total = parseInt(s.total_students, 10) || 0;
+      const completed = parseInt(s.completed_students, 10) || 0;
+      const turnout_pct = total > 0 ? parseFloat(((completed / total) * 100).toFixed(1)) : 0;
+      return {
+        ...s,
+        total_students: total,
+        completed_students: completed,
+        turnout_pct
+      };
+    });
+
+    res.json(enriched);
+  } catch (err) {
+    console.error("Error loading archived sessions:", err);
+    res.status(500).json({ message: "DB error", error: err.message });
+  }
+};
+
+//=========================================================
+// Restore Session from Archive
+//=========================================================
+const restoreSession = async (req, res) => {
+  const session_id = req.params.id;
+  const dept_id = req.session.dept_id || req.body?.dept_id || req.query?.dept_id;
+
+  try {
+    const sessionQuery = db('global_sessions').where({ session_id });
+    if (dept_id) sessionQuery.andWhereRaw('UPPER(dept_id) = ?', [String(dept_id).trim().toUpperCase()]);
+    const session = await sessionQuery.first();
+
+    if (!session) {
+      return res.status(404).json({ error: "Session not found" });
+    }
+
+    if (!session.is_archived && session.status !== 'archived') {
+      return res.status(400).json({ error: "Session is not archived" });
+    }
+
+    // Restore to inactive state
+    await db('global_sessions')
+      .where({ session_id, dept_id: session.dept_id })
+      .update({
+        is_archived: 0,
+        status: 'inactive',
+        archived_at: null
+      });
+
+    if (req.session?.role === 'department') {
+      await logActivity(req, session.dept_id, 'RESTORE', 'SESSION', `Restored session ${session_id} from archive`);
+    }
+
+    cacheService.delPattern('sessions:*');
+    cacheService.delPattern('questions:session:*');
+
+    res.json({ success: true, message: "Session restored successfully to Inactive status." });
+  } catch (err) {
+    console.error("Error restoring session:", err);
+    res.status(500).json({ error: "Error restoring session", details: err.message });
+  }
+};
+
+//=========================================================
+// Permanently Purge Archived Session (Two-stage deletion)
+//=========================================================
+const purgeSession = async (req, res) => {
+  const session_id = req.params.id;
+  const dept_id = req.session.dept_id || req.query.dept_id || req.query.dept || req.body?.dept_id;
+
+  const trx = await db.transaction();
+  try {
+    const sessionQuery = trx('global_sessions').where({ session_id });
+    if (dept_id) sessionQuery.andWhereRaw('UPPER(dept_id) = ?', [String(dept_id).trim().toUpperCase()]);
+    const rows = await sessionQuery.forUpdate();
+
+    if (rows.length === 0) {
+      await trx.rollback();
+      return res.status(404).json({ message: "Session not found in archive" });
+    }
+
+    const session = rows[0];
+    if (!session.is_archived && session.status !== 'archived') {
+      await trx.rollback();
+      return res.status(400).json({ error: "Cannot permanently purge an unarchived session. You must archive it first." });
+    }
+
+    const actualDeptId = session.dept_id;
+
+    // Hard purge across all 9 tables atomically
+    await trx('global_student_feedback').where({ session_id, dept_id: actualDeptId }).del();
+    await trx('global_student_cycle_submissions').where({ session_id, dept_id: actualDeptId }).del().catch(() => {});
+    await trx('global_faculty_scorecards').where({ session_id, dept_id: actualDeptId }).del().catch(() => {});
+    await trx('global_session_remarks').where({ session_id, dept_id: actualDeptId }).del();
+    await trx('global_faculty_remarks').where({ session_id, dept_id: actualDeptId }).del().catch(() => {});
+    await trx('global_section_remarks').where({ session_id, dept_id: actualDeptId }).del().catch(() => {});
+    await trx('global_submission_deadletter').where({ session_id, dept_id: actualDeptId }).del().catch(() => {});
+    await trx('global_students').where({ session_id, dept_id: actualDeptId }).update({ session_id: null, feedback_given: 'missing' });
+    await trx('global_sessions').where({ session_id, dept_id: actualDeptId }).del();
+
+    if (req.session?.role === 'department') {
+      await logActivity(req, actualDeptId, 'PURGE', 'SESSION', `Permanently purged archived session ${session_id}`);
+    }
+
+    await trx.commit();
+    cacheService.delPattern('sessions:*');
+    cacheService.delPattern('questions:session:*');
+
+    res.json({ message: "Session and all associated evaluation data permanently purged from archive." });
+  } catch (err) {
+    await trx.rollback();
+    console.error("Error purging session:", err);
+    res.status(500).json({ message: "Error purging session", error: err.message });
   }
 };
 
@@ -235,6 +958,12 @@ const trackSession = async (req, res) => {
     const session = await sessionQuery.first();
     if (!session) return res.status(404).json({ error: "Session not found" });
 
+    const currentCycle = parseInt(session.current_cycle, 10) || 1;
+    const requestedCycle = parseInt(req.query.cycle, 10);
+    const targetCycle = !isNaN(requestedCycle) && requestedCycle >= 1 && requestedCycle <= (session.total_cycles || 4)
+      ? requestedCycle
+      : currentCycle;
+
     // Auto-heal: If session is active, bind any students in this sem/section who are missing session_id
     if (session.status === 'active') {
       await db('global_students')
@@ -242,13 +971,80 @@ const trackSession = async (req, res) => {
         .update({ session_id: session.session_id, feedback_given: 'missing' });
     }
 
-    const trackRows = await db('global_students')
-      .where({ session_id, dept_id: session.dept_id })
-      .whereRaw('sem = ? AND UPPER(TRIM(section)) = ?', [session.sem, session.section])
-      .select('usn', 'name', 'sem', 'section', db.raw("COALESCE(feedback_given, 'missing') as status"))
-      .orderBy('usn', 'asc');
+    // Query per-cycle tracking records for targetCycle (preserves Cycle 1 history without collision)
+    const trackRows = await db('global_students as st')
+      .leftJoin('global_student_cycle_tracking as tr', function() {
+        this.on('st.usn', '=', 'tr.student_usn')
+          .andOn('tr.session_id', '=', db.raw('?', [session_id]))
+          .andOn('tr.cycle_number', '=', db.raw('?', [targetCycle]));
+      })
+      .leftJoin('global_student_cycle_submissions as sub', function() {
+        this.on('st.usn', '=', 'sub.student_usn')
+          .andOn('sub.session_id', '=', db.raw('?', [session_id]))
+          .andOn('sub.cycle_number', '=', db.raw('?', [targetCycle]));
+      })
+      .whereRaw('UPPER(st.dept_id) = ? AND st.sem = ? AND UPPER(TRIM(st.section)) = ?', [
+        session.dept_id.toUpperCase(), session.sem, String(session.section).trim().toUpperCase()
+      ])
+      .select(
+        'st.usn',
+        'st.name',
+        'st.email',
+        'st.sem',
+        'st.section',
+        db.raw(`
+          CASE 
+            WHEN sub.student_usn IS NOT NULL OR tr.status = 'done' THEN 'done'
+            WHEN tr.status = 'pending' THEN 'pending'
+            ELSE 'missing'
+          END as status
+        `),
+        'tr.first_login_at',
+        'tr.completed_at'
+      )
+      .orderBy('st.usn', 'asc');
     
-    res.json(trackRows);
+    // Auto-heal missing tracking rows if any student row was not yet created for targetCycle
+    const missingTrackRows = trackRows.filter(r => !r.first_login_at && !r.completed_at && r.status === 'missing');
+    if (missingTrackRows.length > 0) {
+      const inserts = missingTrackRows.map(r => ({
+        session_id,
+        dept_id: session.dept_id,
+        student_usn: r.usn,
+        cycle_number: targetCycle,
+        status: 'missing'
+      }));
+      await db('global_student_cycle_tracking')
+        .insert(inserts)
+        .onConflict(['session_id', 'student_usn', 'cycle_number'])
+        .ignore()
+        .catch(() => {});
+    }
+
+    const deptRecord = await db('department')
+      .whereRaw('UPPER(dept_id) = ?', [String(session.dept_id).toUpperCase()])
+      .select('dept_name')
+      .first();
+
+    res.setHeader('X-Session-Current-Cycle', currentCycle);
+    res.setHeader('X-Session-Viewing-Cycle', targetCycle);
+    res.setHeader('X-Session-Total-Cycles', session.total_cycles || 4);
+
+    return res.json({
+      session_id,
+      current_cycle: currentCycle,
+      viewing_cycle: targetCycle,
+      total_cycles: session.total_cycles || 4,
+      session_meta: {
+        session_id: session.session_id,
+        dept_id: session.dept_id,
+        dept_name: deptRecord?.dept_name || session.dept_id,
+        sem: session.sem,
+        section: session.section,
+        status: session.status
+      },
+      students: trackRows
+    });
   } catch (err) {
     console.error("Track Error:", err);
     res.status(500).json({ error: "Error tracking session" });
@@ -351,19 +1147,30 @@ const notifyStudents = async (req, res) => {
 //=========================================================
 const getSessionReportData = async (req, res) => {
   const { session_id } = req.params;
+  const { cycle } = req.query;
   const userRole = req.session?.role;
   const userDept = req.session?.dept_id;
+
+  const cycleNum = parseInt(cycle, 10);
 
   try {
     const session = await db('global_sessions as s')
       .join('department as d', 's.dept_id', 'd.dept_id')
       .where({ 's.session_id': session_id })
-      .select('s.session_id', 's.sem', 's.section', 's.status', 's.dept_id', 'd.dept_name', 's.created_at')
+      .select(
+        's.session_id', 's.sem', 's.section', 's.status', 's.dept_id', 'd.dept_name', 's.created_at',
+        's.current_cycle', 's.total_cycles',
+        's.cycle_1_ended_at', 's.cycle_2_ended_at', 's.cycle_3_ended_at', 's.cycle_4_ended_at'
+      )
       .first();
 
     if (!session) {
       return res.status(404).json({ error: "Session not found" });
     }
+
+    const totalCycles = parseInt(session.total_cycles, 10) || 4;
+    const hasCycleFilter = !isNaN(cycleNum) && cycleNum >= 1 && cycleNum <= totalCycles;
+    const CYCLE_LABELS = getCycleLabels(totalCycles);
 
     // Role check: Department HODs can only access their own department's sessions
     if (userRole === 'department' && userDept && userDept.toUpperCase() !== session.dept_id.toUpperCase()) {
@@ -382,22 +1189,31 @@ const getSessionReportData = async (req, res) => {
     const totalStudents = parseInt(totalStudentsRow?.total, 10) || 0;
 
     // 2. Completed students
-    let completedStudentsRow = await db('global_students')
-      .where({ session_id, feedback_given: 'done' })
-      .count('* as completed')
-      .first();
-    let completedStudents = parseInt(completedStudentsRow?.completed, 10) || 0;
-
-    // Fallback if session ended and students were reassigned
-    if (completedStudents === 0) {
-      const qCountRow = await db('global_feedback_questions').whereRaw('UPPER(dept_id) = ?', [session.dept_id.toUpperCase()]).count('* as c').first();
-      const qCount = parseInt(qCountRow?.c, 10) || 1;
-      const scoreRow = await db('global_faculty_scorecards')
-        .whereRaw('session_id = ? AND UPPER(dept_id) = ?', [session_id, session.dept_id.toUpperCase()])
-        .max('ratings_count as max_ratings')
+    let completedStudents = 0;
+    if (hasCycleFilter) {
+      const cycleSubRow = await db('global_student_cycle_submissions')
+        .where({ session_id, cycle_number: cycleNum })
+        .countDistinct('student_usn as completed')
         .first();
-      if (scoreRow?.max_ratings) {
-        completedStudents = Math.round(scoreRow.max_ratings / qCount);
+      completedStudents = parseInt(cycleSubRow?.completed, 10) || 0;
+    } else {
+      let completedStudentsRow = await db('global_students')
+        .where({ session_id, feedback_given: 'done' })
+        .count('* as completed')
+        .first();
+      completedStudents = parseInt(completedStudentsRow?.completed, 10) || 0;
+
+      // Fallback if session ended and students were reassigned
+      if (completedStudents === 0) {
+        const qCountRow = await db('global_feedback_questions').whereRaw('UPPER(dept_id) = ?', [session.dept_id.toUpperCase()]).count('* as c').first();
+        const qCount = parseInt(qCountRow?.c, 10) || 1;
+        const scoreRow = await db('global_faculty_scorecards')
+          .whereRaw('session_id = ? AND UPPER(dept_id) = ?', [session_id, session.dept_id.toUpperCase()])
+          .max('ratings_count as max_ratings')
+          .first();
+        if (scoreRow?.max_ratings) {
+          completedStudents = Math.round(scoreRow.max_ratings / qCount);
+        }
       }
     }
 
@@ -405,13 +1221,36 @@ const getSessionReportData = async (req, res) => {
     const pendingStudents = Math.max(0, totalStudents - completedStudents);
 
     // 3. Overall Session Average Rating
-    const overallAvgRow = await db('global_student_feedback')
-      .where({ session_id, is_genuine: true })
-      .avg('rating as avg_rating')
-      .first();
+    let overallAvgQuery = db('global_student_feedback')
+      .where({ session_id, is_genuine: true });
+    if (hasCycleFilter) {
+      overallAvgQuery = overallAvgQuery.andWhere('cycle_number', cycleNum);
+    }
+    const overallAvgRow = await overallAvgQuery.avg('rating as avg_rating').first();
     const sessionOverallRating = overallAvgRow?.avg_rating ? parseFloat(overallAvgRow.avg_rating).toFixed(2) : "0.00";
 
-    // 4. Faculties teaching in this session (assigned to this sem & sec in this dept)
+    // 4. Scorecard subquery (aggregated if all cycles, filtered if single cycle)
+    const scorecardSubquery = db('global_faculty_scorecards')
+      .where({ session_id })
+      .modify((qb) => {
+        if (hasCycleFilter) {
+          qb.where('cycle_number', cycleNum);
+        }
+      })
+      .select(
+        'session_id', 'faculty_id', 'course_id', 'dept_id',
+        db.raw('SUM(total_score_sum) as total_score_sum'),
+        db.raw('SUM(ratings_count) as ratings_count'),
+        db.raw('MAX(genuine_count) as genuine_count'),
+        db.raw('SUM(excellent_count) as excellent_count'),
+        db.raw('SUM(good_count) as good_count'),
+        db.raw('SUM(average_count) as average_count'),
+        db.raw('SUM(poor_count) as poor_count')
+      )
+      .groupBy('session_id', 'faculty_id', 'course_id', 'dept_id')
+      .as('sc');
+
+    // Faculties teaching in this session (assigned to this sem & sec in this dept)
     const assignedFaculties = await db('global_assign as a')
       .join('global_faculty as f', function() {
         this.on('a.faculty_id', '=', 'f.faculty_id').andOn('a.dept_id', '=', 'f.dept_id');
@@ -419,9 +1258,8 @@ const getSessionReportData = async (req, res) => {
       .join('global_course as c', function() {
         this.on('a.course_code', '=', 'c.course_code').andOn('a.dept_id', '=', 'c.dept_id');
       })
-      .leftJoin('global_faculty_scorecards as sc', function() {
-        this.on('sc.session_id', '=', db.raw('?', [session_id]))
-          .andOn('sc.faculty_id', '=', 'f.faculty_id')
+      .leftJoin(scorecardSubquery, function() {
+        this.on('sc.faculty_id', '=', 'f.faculty_id')
           .andOn('sc.course_id', '=', 'c.course_code')
           .andOn('sc.dept_id', '=', 'a.dept_id');
       })
@@ -439,14 +1277,13 @@ const getSessionReportData = async (req, res) => {
       .orderBy('f.name', 'asc');
 
     // Also check for any faculty with scorecards recorded for this session_id who might not be in assign table currently
-    const scorecardFaculties = await db('global_faculty_scorecards as sc')
+    const scorecardFaculties = await db(scorecardSubquery)
       .join('global_faculty as f', function() {
         this.on('sc.faculty_id', '=', 'f.faculty_id').andOn('sc.dept_id', '=', 'f.dept_id');
       })
       .join('global_course as c', function() {
         this.on('sc.course_id', '=', 'c.course_code').andOn('sc.dept_id', '=', 'c.dept_id');
       })
-      .where({ 'sc.session_id': session_id })
       .select(
         'f.faculty_id', 'f.name', 'f.position as designation', 'f.email', 'f.profile_picture_url',
         'c.course_code', 'c.course_name',
@@ -464,8 +1301,12 @@ const getSessionReportData = async (req, res) => {
     }
 
     // 4b. Direct feedback stats from global_student_feedback
-    const feedbackStats = await db('global_student_feedback as sf')
-      .where({ 'sf.session_id': session_id, 'sf.is_genuine': 1 })
+    let feedbackStatsQuery = db('global_student_feedback as sf')
+      .where({ 'sf.session_id': session_id, 'sf.is_genuine': 1 });
+    if (hasCycleFilter) {
+      feedbackStatsQuery = feedbackStatsQuery.andWhere('sf.cycle_number', cycleNum);
+    }
+    const feedbackStats = await feedbackStatsQuery
       .select(
         'sf.faculty_id',
         'sf.course_id',
@@ -569,8 +1410,12 @@ const getSessionReportData = async (req, res) => {
     }
 
     // Fetch granular ratings grouped by faculty, course, and question for this session
-    const facultyQuestionRatings = await db('global_student_feedback as sf')
-      .where({ 'sf.session_id': session_id, 'sf.is_genuine': 1 })
+    let fqQuery = db('global_student_feedback as sf')
+      .where({ 'sf.session_id': session_id, 'sf.is_genuine': 1 });
+    if (hasCycleFilter) {
+      fqQuery = fqQuery.andWhere('sf.cycle_number', cycleNum);
+    }
+    const facultyQuestionRatings = await fqQuery
       .select(
         'sf.faculty_id',
         'sf.course_id',
@@ -611,22 +1456,34 @@ const getSessionReportData = async (req, res) => {
       for (const q of fQuestions) {
         const heading = q.question_heading;
         if (!sectionMap.has(heading)) {
-          sectionMap.set(heading, { heading, totalScore: 0, count: 0, totalQuestions: 0 });
+          sectionMap.set(heading, { heading, weightedSum: 0, totalResponses: 0, totalQuestions: 0, qNumbers: [] });
         }
         const s = sectionMap.get(heading);
         s.totalQuestions += 1;
+        s.qNumbers.push(q.question_number);
         const score = parseFloat(q.avg_rating);
         if (score > 0) {
-          s.totalScore += score;
-          s.count += 1;
+          const weight = q.count > 0 ? q.count : 1;
+          s.weightedSum += score * weight;
+          s.totalResponses += weight;
         }
       }
 
+      const formatQuestionRange = (nums) => {
+        if (!nums || nums.length === 0) return "";
+        if (nums.length === 1) return `Q${nums[0]}`;
+        const sorted = [...nums].sort((a, b) => a - b);
+        const isContiguous = sorted.every((val, i) => i === 0 || val === sorted[i - 1] + 1);
+        if (isContiguous) return `Q${sorted[0]}–Q${sorted[sorted.length - 1]}`;
+        return sorted.map(n => `Q${n}`).join(", ");
+      };
+
       const fSections = Array.from(sectionMap.values()).map(s => {
-        const avg = s.count > 0 ? (s.totalScore / s.count).toFixed(2) : "0.00";
+        const avg = s.totalResponses > 0 ? (s.weightedSum / s.totalResponses).toFixed(2) : "0.00";
         const avgNum = parseFloat(avg);
         return {
           heading: s.heading,
+          question_range: formatQuestionRange(s.qNumbers),
           avg_rating: avg,
           score_percentage: ((avgNum / 5) * 100).toFixed(1),
           questions_count: s.totalQuestions,
@@ -649,6 +1506,9 @@ const getSessionReportData = async (req, res) => {
           .andOn('sf.dept_id', '=', 'q.dept_id')
           .andOn('sf.session_id', '=', db.raw('?', [session_id]))
           .andOn('sf.is_genuine', '=', db.raw('1'));
+        if (hasCycleFilter) {
+          this.andOn('sf.cycle_number', '=', db.raw('?', [cycleNum]));
+        }
       })
       .whereRaw('UPPER(q.dept_id) = ?', [session.dept_id.toUpperCase()])
       .select(
@@ -667,6 +1527,9 @@ const getSessionReportData = async (req, res) => {
           this.on('sf.question_id', '=', 'q.question_id')
             .andOn('sf.session_id', '=', db.raw('?', [session_id]))
             .andOn('sf.is_genuine', '=', db.raw('1'));
+          if (hasCycleFilter) {
+            this.andOn('sf.cycle_number', '=', db.raw('?', [cycleNum]));
+          }
         })
         .select(
           'q.question_id',
@@ -714,10 +1577,80 @@ const getSessionReportData = async (req, res) => {
       };
     });
 
+    // Compute cycle-by-cycle summary for session overview
+    const cycleRows = await db('global_student_feedback')
+      .where({ session_id, is_genuine: true })
+      .select(
+        'cycle_number',
+        db.raw('ROUND(AVG(rating), 2) as avg_rating'),
+        db.raw('COUNT(DISTINCT COALESCE(submission_id, created_at)) as submissions_count'),
+        db.raw('COUNT(rating) as ratings_count')
+      )
+      .groupBy('cycle_number')
+      .orderBy('cycle_number', 'asc');
+
+    const cyclesSummary = Array.from({ length: totalCycles }, (_, idx) => idx + 1).map(cNum => {
+      const found = cycleRows.find(r => Number(r.cycle_number) === cNum);
+      return {
+        cycle: cNum,
+        name: CYCLE_LABELS[cNum],
+        avg_rating: found ? parseFloat(found.avg_rating).toFixed(2) : null,
+        submissions_count: found ? parseInt(found.submissions_count, 10) : 0,
+        has_data: !!found && parseInt(found.ratings_count, 10) > 0
+      };
+    });
+
     // Current academic year calculation
     const now = new Date();
     const currentYear = now.getFullYear();
     const academicYear = now.getMonth() >= 6 ? `${currentYear}–${currentYear + 1}` : `${currentYear - 1}–${currentYear}`;
+
+    // Build Section-Wise Comparative Matrix (Sections as rows, Faculty as columns)
+    const uniqueSectionHeadings = [];
+    const seenHeadings = new Set();
+    for (const q of allQuestions) {
+      const h = q.question_heading || "General Feedback";
+      if (!seenHeadings.has(h)) {
+        seenHeadings.add(h);
+        uniqueSectionHeadings.push(h);
+      }
+    }
+
+    const sectionComparativeMatrix = uniqueSectionHeadings.map((heading, sIdx) => {
+      let cohortSum = 0;
+      let cohortActive = 0;
+      const facultyScores = facultiesWithBreakdown.map(f => {
+        const sec = (f.sections || []).find(s => s.heading === heading);
+        const avg = sec ? sec.avg_rating : "0.00";
+        const avgNum = parseFloat(avg);
+        if (avgNum > 0) {
+          cohortSum += avgNum;
+          cohortActive += 1;
+        }
+        return {
+          faculty_id: f.faculty_id,
+          faculty_name: f.name,
+          course_code: f.course_code,
+          avg_rating: avg,
+          score_percentage: sec ? sec.score_percentage : "0.0",
+          performance_category: sec ? sec.performance_category : "N/A"
+        };
+      });
+
+      const cohortMean = cohortActive > 0 ? (cohortSum / cohortActive).toFixed(2) : "0.00";
+      const sampleSec = facultiesWithBreakdown[0]?.sections?.find(s => s.heading === heading);
+
+      return {
+        section_number: sIdx + 1,
+        section_heading: heading,
+        question_range: sampleSec?.question_range || "",
+        questions_count: sampleSec?.questions_count || 0,
+        faculty_scores: facultyScores,
+        session_avg: cohortMean,
+        session_percentage: ((parseFloat(cohortMean) / 5) * 100).toFixed(1),
+        performance_category: getCategoryForRating(cohortMean)
+      };
+    });
 
     res.json({
       session: {
@@ -728,7 +1661,16 @@ const getSessionReportData = async (req, res) => {
         section: session.section,
         status: session.status,
         created_at: session.created_at,
+        current_cycle: session.current_cycle || 1,
+        total_cycles: session.total_cycles || 4,
         academic_year: academicYear
+      },
+      cycle_info: {
+        selected_cycle: hasCycleFilter ? cycleNum : 'all',
+        selected_cycle_name: hasCycleFilter ? CYCLE_LABELS[cycleNum] : `Consolidated (All ${totalCycles} Cycles)`,
+        current_cycle: session.current_cycle || 1,
+        total_cycles: totalCycles,
+        cycles_summary: cyclesSummary
       },
       turnout: {
         total_students: totalStudents,
@@ -739,7 +1681,8 @@ const getSessionReportData = async (req, res) => {
       sessionOverallRating,
       faculties: facultiesWithBreakdown,
       questionBreakdown: questions,
-      comparativeMatrix
+      comparativeMatrix,
+      sectionComparativeMatrix
     });
 
   } catch (err) {
@@ -751,9 +1694,17 @@ const getSessionReportData = async (req, res) => {
 module.exports = {
   createSession,
   getSessions,
+  getArchivedSessions,
+  toggleSessionStatus,
   endSession,
+  archiveSession,
   deleteSession,
+  restoreSession,
+  purgeSession,
   trackSession,
   notifyStudents,
+  advanceSessionCycle,
+  revertSessionCycle,
+  getCycleRollbackPreview,
   getSessionReportData
 };

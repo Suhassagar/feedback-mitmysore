@@ -1,11 +1,12 @@
 import { Navigate } from "react-router-dom";
 import { useAuth } from "../context/AuthContext";
+import LoadingFallback from "./ui/LoadingFallback";
 
 export default function ProtectedRoute({ children, allowedRoles }) {
   const { user, loading } = useAuth();
 
   if (loading) {
-    return <div style={{ padding: "40px", textAlign: "center", color: "var(--text-secondary)" }}>Loading session...</div>;
+    return <LoadingFallback message="Verifying security credentials..." />;
   }
 
   if (!user) {

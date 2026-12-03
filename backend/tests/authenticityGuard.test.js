@@ -4,6 +4,27 @@ const db = require('../config/db');
 
 describe('Dynamic Feedback Authenticity Guard & Reflection Loop', () => {
 
+  beforeAll(async () => {
+    await db('department').insert({ dept_id: 'CSE', dept_name: 'Computer Science' }).onConflict('dept_id').ignore();
+    await db('global_sessions')
+      .insert({
+        session_id: 'SESS_AUTH_GUARD_01',
+        dept_id: 'CSE',
+        sem: 5,
+        section: 'A',
+        status: 'active',
+        current_cycle: 1,
+        total_cycles: 4
+      })
+      .onConflict('session_id')
+      .merge();
+  });
+
+  afterAll(async () => {
+    await db('global_student_cycle_submissions').where({ session_id: 'SESS_AUTH_GUARD_01' }).delete().catch(() => {});
+    await db('global_sessions').where({ session_id: 'SESS_AUTH_GUARD_01' }).delete().catch(() => {});
+  });
+
   const createMockReq = ({
     usn = '1ME21CS099',
     session_id = 'SESS_AUTH_GUARD_01',

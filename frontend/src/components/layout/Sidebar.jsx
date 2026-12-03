@@ -13,8 +13,8 @@ export default function Sidebar({ dept_id }) {
   const { logout } = useAuth();
   const { isSidebarCollapsed, toggleSidebar, isMobileMenuOpen, setMobileMenuOpen } = useUIStore();
 
-  const handleLogout = () => {
-    logout();
+  const handleLogout = async () => {
+    await logout();
     navigate("/");
   };
 

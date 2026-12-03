@@ -1,6 +1,7 @@
 import { useLocation, useNavigate } from "react-router-dom";
 import { useEffect, useState } from "react";
-import apiClient from "../services/apiClient";
+import apiClient, { API_BASE_URL } from "../services/apiClient";
+import { io } from "socket.io-client";
 import { toast } from "react-hot-toast";
 import { 
   ChevronRight, 
@@ -14,11 +15,14 @@ import {
   Lock,
   EyeOff,
   UserCheck,
-  AlertTriangle
+  AlertTriangle,
+  Layers
 } from "lucide-react";
 import PageTransition from "../components/PageTransition";
 import { jumbleQuestionsForStudent } from "../utils/shuffleUtils";
 import ConfirmModal from "../components/ui/ConfirmModal";
+import LoadingFallback from "../components/ui/LoadingFallback";
+import { getCycleName } from "../utils/cycleLabels";
 import "./FeedbackForm.css";
 
 const QUICK_FEEDBACK_OPTIONS = [
@@ -177,6 +181,14 @@ export default function FeedbackForm() {
   const [detectedUniformScore, setDetectedUniformScore] = useState(null);
   const [showJustificationInput, setShowJustificationInput] = useState(false);
 
+  // Cycle tracking state
+  const [currentCycle, setCurrentCycle] = useState(() => {
+    return parseInt(sessionStorage.getItem('session_current_cycle'), 10) || 1;
+  });
+  const [totalCycles, setTotalCycles] = useState(() => {
+    return parseInt(sessionStorage.getItem('session_total_cycles'), 10) || 4;
+  });
+
   // Auto-sync draft to sessionStorage to protect against accidental tab reload or phone lock
   useEffect(() => {
     if (draftKey && (Object.keys(feedbackData).length > 0 || departmentRemark || currentStep > 0)) {
@@ -199,10 +211,45 @@ export default function FeedbackForm() {
     return !sessionStorage.getItem('feedback_anonymity_acknowledged');
   });
 
-  const handleAcknowledgeAnonymity = () => {
+  const handleAcknowledgeAnonymity = async () => {
     sessionStorage.setItem('feedback_anonymity_acknowledged', 'true');
     setShowAnonymityModal(false);
+    try {
+      await apiClient.post('/feedback/consent', { session_id });
+    } catch (err) {
+      console.warn("Consent notification notice:", err);
+    }
   };
+
+  // Real-Time Session Status Listener (Immediate Inactive / Expired Eviction)
+  useEffect(() => {
+    if (!session_id) return;
+    const socket = io(API_BASE_URL, { withCredentials: true });
+
+    socket.on("SESSION_STATUS_CHANGED", (data) => {
+      if (data?.session_id === session_id && data?.status !== 'active') {
+        sessionStorage.removeItem('active_feedback_session_id');
+        if (draftKey) sessionStorage.removeItem(draftKey);
+        toast.error("Feedback window closed: This session has been closed or set to inactive by the department.", { duration: 6000 });
+        setTimeout(() => {
+          navigate('/student-login', { replace: true });
+        }, 1200);
+      }
+    });
+
+    socket.on("SESSION_CYCLE_ADVANCED", (data) => {
+      if (data?.session_id === session_id) {
+        toast("The evaluation cycle for this session has been advanced by the department. Refreshing form...", { icon: "ℹ️" });
+        setTimeout(() => {
+          window.location.reload();
+        }, 1200);
+      }
+    });
+
+    return () => {
+      socket.disconnect();
+    };
+  }, [session_id, draftKey, navigate]);
 
   useEffect(() => {
     if (!session_id) {
@@ -215,6 +262,11 @@ export default function FeedbackForm() {
       try {
         const tokenRes = await apiClient.get('/feedback/token', { withCredentials: true });
         setIdempotencyKey(tokenRes.data.token);
+
+        // Ensure active participation state is registered as in-progress (pending)
+        if (sessionStorage.getItem('feedback_anonymity_acknowledged') === 'true') {
+          apiClient.post('/feedback/consent', { session_id }).catch(() => {});
+        }
 
         // Fetch dynamic submission timer configured by department
         try {
@@ -240,6 +292,17 @@ export default function FeedbackForm() {
         
         const qRes = await apiClient.get(`/student/questions/${session_id}`);
         setQuestions(qRes.data);
+
+        const cycleFromHeader = parseInt(facRes.headers?.['x-session-cycle'] || qRes.headers?.['x-session-cycle'], 10);
+        const totalCyclesFromHeader = parseInt(facRes.headers?.['x-session-total-cycles'] || qRes.headers?.['x-session-total-cycles'], 10);
+        if (cycleFromHeader) {
+          setCurrentCycle(cycleFromHeader);
+          sessionStorage.setItem('session_current_cycle', cycleFromHeader);
+        }
+        if (totalCyclesFromHeader) {
+          setTotalCycles(totalCyclesFromHeader);
+          sessionStorage.setItem('session_total_cycles', totalCyclesFromHeader);
+        }
         
         const studentUsn = location.state?.usn || sessionStorage.getItem('student_usn') || '';
         let studentSeed = sessionStorage.getItem('feedback_student_seed');
@@ -253,7 +316,14 @@ export default function FeedbackForm() {
         setOrderedSections(jumbledSections);
         
         setLoading(false);
-      } catch {
+      } catch (err) {
+        if (err.response?.status === 410 || err.response?.data?.error === "SESSION_EXPIRED") {
+          sessionStorage.removeItem('active_feedback_session_id');
+          if (draftKey) sessionStorage.removeItem(draftKey);
+          toast.error(err.response?.data?.message || "This feedback session has expired or is currently closed.");
+          navigate('/student-login', { replace: true });
+          return;
+        }
         toast.error("Failed to load feedback form");
       }
     };
@@ -364,10 +434,19 @@ export default function FeedbackForm() {
   };
 
   const handleSubmit = () => {
+    if (!facultyList || facultyList.length === 0) {
+      toast.error("Cannot submit: No course instructors are assigned to this session.");
+      return;
+    }
     setShowSubmitModal(true);
   };
 
   const executeSubmit = async () => {
+    if (!facultyList || facultyList.length === 0) {
+      toast.error("Cannot submit: No course instructors are assigned to this session.");
+      setIsSubmitting(false);
+      return;
+    }
     setIsSubmitting(true);
     const feedbackPayload = facultyList.map((faculty, fIndex) => ({
       faculty_id: faculty.faculty_id,
@@ -429,6 +508,15 @@ export default function FeedbackForm() {
           }
         }
 
+        // Session Inactive / Expired Guard: Intercept HTTP 410
+        if (err.response?.status === 410 || err.response?.data?.error === "SESSION_EXPIRED") {
+          sessionStorage.removeItem('active_feedback_session_id');
+          if (draftKey) sessionStorage.removeItem(draftKey);
+          toast.error("Feedback window closed: This session is no longer active.", { duration: 6000 });
+          setTimeout(() => navigate('/student-login', { replace: true }), 1200);
+          break;
+        }
+
         // If client error (bad request, duplicate token, dwell timer, unauthorized), do not retry
         if (err.response?.status === 403 || err.response?.status === 400 || err.response?.status === 401 || err.response?.status === 422) {
           break;
@@ -467,22 +555,92 @@ export default function FeedbackForm() {
   };
 
   if (loading) {
+    return <LoadingFallback message="Loading Course Evaluation Form..." />;
+  }
+
+  // Zero-Faculty Assignment Guard: Protect students from being locked out if coordinator hasn't mapped instructors
+  if (!facultyList || facultyList.length === 0) {
     return (
-      <div style={{ minHeight: "100vh", display: "flex", alignItems: "center", justifyContent: "center", background: "#F9FAFB" }}>
-        <div style={{ textAlign: "center", color: "#64748B" }}>
+      <PageTransition>
+        <div className="theme-student eval-page-container" style={{ minHeight: "100vh", display: "flex", alignItems: "center", justifyContent: "center", padding: "24px 16px", background: "#F8FAFC" }}>
           <div style={{
-            width: "36px", height: "36px",
-            border: "3px solid #E2E8F0", borderTopColor: "#0F172A",
-            borderRadius: "50%", animation: "spin 0.7s linear infinite",
-            margin: "0 auto 12px auto"
-          }} />
-          <p style={{ fontSize: "14px", fontWeight: "500" }}>Loading Course Evaluation Form...</p>
-                  </div>
-      </div>
+            maxWidth: "520px",
+            width: "100%",
+            background: "#ffffff",
+            borderRadius: "20px",
+            padding: "36px 28px",
+            boxShadow: "0 20px 40px -15px rgba(0,0,0,0.07)",
+            border: "1px solid #E2E8F0",
+            textAlign: "center"
+          }}>
+            <div style={{
+              width: "64px",
+              height: "64px",
+              borderRadius: "16px",
+              background: "#FEF3C7",
+              color: "#D97706",
+              display: "flex",
+              alignItems: "center",
+              justifyContent: "center",
+              margin: "0 auto 20px auto"
+            }}>
+              <AlertTriangle size={32} />
+            </div>
+
+            <span style={{
+              display: "inline-block",
+              fontSize: "11px",
+              fontWeight: "700",
+              letterSpacing: "0.08em",
+              textTransform: "uppercase",
+              color: "#D97706",
+              background: "#FFFBEB",
+              padding: "4px 10px",
+              borderRadius: "12px",
+              marginBottom: "12px",
+              border: "1px solid #FDE68A"
+            }}>
+              Academic Course Notice
+            </span>
+
+            <h2 style={{ fontSize: "20px", fontWeight: "700", color: "#0F172A", marginBottom: "12px" }}>
+              No Course Instructors Assigned
+            </h2>
+
+            <p style={{ fontSize: "14px", color: "#64748B", lineHeight: "1.6", marginBottom: "24px" }}>
+              There are currently no active course instructors assigned to this feedback session. Course evaluations cannot proceed until your Department Feedback Coordinator configures faculty assignments.
+            </p>
+
+            <button
+              type="button"
+              onClick={async () => {
+                try {
+                  await apiClient.post('/auth/logout');
+                } catch {
+                  // Ignore
+                }
+                sessionStorage.removeItem('student_auth_token');
+                sessionStorage.removeItem('student_usn');
+                sessionStorage.removeItem('active_feedback_session_id');
+                sessionStorage.removeItem('feedback_anonymity_acknowledged');
+                navigate('/');
+              }}
+              className="eval-btn-primary"
+              style={{ width: "100%", justifyContent: "center", padding: "12px 20px" }}
+            >
+              Logout &amp; Return to Home
+            </button>
+
+            <p style={{ fontSize: "12px", color: "#94A3B8", marginTop: "16px", lineHeight: "1.5" }}>
+              Your attendance status has not been marked as pending. You may log in again once courses are mapped.
+            </p>
+          </div>
+        </div>
+      </PageTransition>
     );
   }
 
-  const isFinalStep = currentStep === facultyList.length;
+  const isFinalStep = facultyList.length > 0 && currentStep === facultyList.length;
   const currentFaculty = !isFinalStep ? facultyList[currentStep] : null;
 
   // Completion metrics
@@ -509,7 +667,7 @@ export default function FeedbackForm() {
         {/* ============================================================ */}
         {/* ANONYMITY & PRIVACY PLEDGE MODAL (ON FIRST LOGIN)            */}
         {/* ============================================================ */}
-        {showAnonymityModal && (
+        {showAnonymityModal && facultyList.length > 0 && (
           <div className="anonymity-modal-overlay" role="dialog" aria-modal="true" aria-labelledby="anonymity-modal-title">
             <div className="anonymity-modal-card" onClick={(e) => e.stopPropagation()}>
               <div className="anonymity-modal-header">
@@ -588,6 +746,20 @@ export default function FeedbackForm() {
             </div>
 
             <div className="eval-header-meta">
+              <span className="eval-cycle-badge" style={{
+                display: "inline-flex",
+                alignItems: "center",
+                gap: "5px",
+                fontSize: "12px",
+                fontWeight: "700",
+                color: "#1D4ED8",
+                background: "#EFF6FF",
+                padding: "4px 10px",
+                borderRadius: "20px",
+                border: "1px solid #BFDBFE"
+              }}>
+                <Layers size={13} /> Cycle {currentCycle} of {totalCycles} • {getCycleName(currentCycle, totalCycles, true)}
+              </span>
               <span className="eval-confidential-tag">
                 <ShieldCheck size={13} /> Anonymous
               </span>

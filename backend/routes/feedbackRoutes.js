@@ -6,6 +6,7 @@ const { sensitiveLimiter, feedbackSubmissionLimiter } = require('../middleware/r
 
 router.get('/feedback/token', isStudent, feedbackController.generateToken);
 router.get('/feedback/timing/:session_id', isStudent, feedbackController.getFeedbackTiming);
+router.post('/feedback/consent', isStudent, feedbackController.recordConsent);
 router.get('/student/subjects/:session_id', isStudent, feedbackController.getStudentSubjects);
 router.post('/submit-feedback', isStudent, feedbackSubmissionLimiter, feedbackController.submitFeedback);
 

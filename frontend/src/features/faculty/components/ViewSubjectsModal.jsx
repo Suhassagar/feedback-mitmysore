@@ -45,7 +45,7 @@ export default function ViewSubjectsModal({
               <div className="flex-col" style={{ gap: "12px" }}>
                 {subjects.map(sub => (
                   <div 
-                    key={sub.course_code} 
+                    key={`${sub.course_code}_${sub.sem}_${sub.section}`} 
                     style={{ display: "flex", justifyContent: "space-between", alignItems: "center", padding: "16px", background: "#ffffff", borderRadius: "12px", border: "1px solid var(--focus-ring)", boxShadow: "0 4px 6px -1px rgba(0, 0, 0, 0.05)", transition: "all 0.2s" }}
                     onMouseEnter={(e) => { e.currentTarget.style.transform = "translateY(-2px)"; e.currentTarget.style.boxShadow = "0 10px 15px -3px var(--focus-ring)"; e.currentTarget.style.border = "1px solid var(--focus-ring)"; }}
                     onMouseLeave={(e) => { e.currentTarget.style.transform = "translateY(0)"; e.currentTarget.style.boxShadow = "0 4px 6px -1px rgba(0, 0, 0, 0.05)"; e.currentTarget.style.border = "1px solid var(--focus-ring)"; }}
@@ -59,7 +59,7 @@ export default function ViewSubjectsModal({
                     </div>
                     <button 
                       className="btn" 
-                      onClick={() => handleRemoveAssignedSubject(sub.course_code)}
+                      onClick={() => handleRemoveAssignedSubject(sub.course_code, sub.sem, sub.section)}
                       style={{ width: "36px", height: "36px", padding: 0, background: "rgba(239, 68, 68, 0.05)", color: "var(--red)", border: "1px solid transparent", borderRadius: "50%", transition: "all 0.2s", display: "flex", alignItems: "center", justifyContent: "center" }}
                       onMouseEnter={(e) => { e.currentTarget.style.background = "rgba(239, 68, 68, 0.15)"; e.currentTarget.style.transform = "scale(1.1)"; e.currentTarget.style.border = "1px solid rgba(239, 68, 68, 0.3)"; }}
                       onMouseLeave={(e) => { e.currentTarget.style.background = "rgba(239, 68, 68, 0.05)"; e.currentTarget.style.transform = "scale(1)"; e.currentTarget.style.border = "1px solid transparent"; }}
