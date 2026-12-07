@@ -104,10 +104,137 @@
   <link
     href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap"
     rel="stylesheet" />
+
+  <!-- Pre-React Branded Boot Splash (Sonar Crest Pulse + Wave) -->
+  <style>
+    .mitm-boot-splash {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      min-height: 100vh;
+      height: 100dvh;
+      width: 100%;
+      background: #FFFFFF;
+      color: #0F172A;
+      font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+      padding: 20px;
+      box-sizing: border-box;
+      position: fixed;
+      inset: 0;
+      z-index: 99999;
+      text-align: center;
+    }
+    .mitm-boot-orbit {
+      position: relative;
+      width: 128px;
+      height: 128px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      margin-bottom: 18px;
+    }
+    .mitm-boot-ring {
+      position: absolute;
+      width: 82px;
+      height: 82px;
+      border-radius: 50%;
+      border: 2px solid rgba(2, 132, 199, 0.45);
+      animation: mitmBootSonar 2.4s cubic-bezier(0.15, 0.65, 0.35, 1) infinite;
+      -webkit-animation: mitmBootSonar 2.4s cubic-bezier(0.15, 0.65, 0.35, 1) infinite;
+    }
+    .mitm-boot-ring.gold {
+      border-color: rgba(217, 119, 6, 0.45);
+      animation-delay: 1.2s;
+      -webkit-animation-delay: 1.2s;
+    }
+    .mitm-boot-logo {
+      width: 80px;
+      height: 80px;
+      border-radius: 50%;
+      background: #FFFFFF;
+      padding: 5px;
+      border: 1.5px solid #E2E8F0;
+      box-shadow: 0 10px 25px -4px rgba(15, 23, 42, 0.12);
+      position: relative;
+      z-index: 2;
+      box-sizing: border-box;
+      overflow: hidden;
+    }
+    .mitm-boot-logo img {
+      width: 100%;
+      height: 100%;
+      object-fit: cover;
+      border-radius: 50%;
+      display: block;
+    }
+    .mitm-boot-dots {
+      display: inline-flex;
+      gap: 7px;
+      align-items: center;
+      margin: 12px 0 10px;
+    }
+    .mitm-boot-dots span {
+      width: 7px;
+      height: 7px;
+      border-radius: 50%;
+      animation: mitmBootWave 1.1s ease-in-out infinite;
+      -webkit-animation: mitmBootWave 1.1s ease-in-out infinite;
+    }
+    .mitm-boot-dots span:nth-child(1) { background: #0284C7; animation-delay: 0s; -webkit-animation-delay: 0s; }
+    .mitm-boot-dots span:nth-child(2) { background: #1E3A8A; animation-delay: 0.15s; -webkit-animation-delay: 0.15s; }
+    .mitm-boot-dots span:nth-child(3) { background: #D97706; animation-delay: 0.3s; -webkit-animation-delay: 0.3s; }
+    .mitm-boot-dots span:nth-child(4) { background: #0F172A; animation-delay: 0.45s; -webkit-animation-delay: 0.45s; }
+    @keyframes mitmBootSonar {
+      0% { transform: scale(0.95); opacity: 0.85; }
+      100% { transform: scale(1.95); opacity: 0; }
+    }
+    @-webkit-keyframes mitmBootSonar {
+      0% { -webkit-transform: scale(0.95); opacity: 0.85; }
+      100% { -webkit-transform: scale(1.95); opacity: 0; }
+    }
+    @keyframes mitmBootWave {
+      0%, 80%, 100% { transform: translateY(0); opacity: 0.45; }
+      40% { transform: translateY(-6px); opacity: 1; }
+    }
+    @-webkit-keyframes mitmBootWave {
+      0%, 80%, 100% { -webkit-transform: translateY(0); opacity: 0.45; }
+      40% { -webkit-transform: translateY(-6px); opacity: 1; }
+    }
+    @media (prefers-reduced-motion: reduce) {
+      .mitm-boot-ring, .mitm-boot-dots span {
+        animation: none !important;
+        -webkit-animation: none !important;
+        opacity: 0.8;
+      }
+    }
+  </style>
 </head>
 
 <body>
-  <div id="root"></div>
+  <div id="root">
+    <div class="mitm-boot-splash" role="status" aria-live="polite">
+      <div class="mitm-boot-orbit">
+        <span class="mitm-boot-ring" aria-hidden="true"></span>
+        <span class="mitm-boot-ring gold" aria-hidden="true"></span>
+        <div class="mitm-boot-logo">
+          <img src="/logo.jpeg" alt="MIT Mysore Logo" loading="eager" />
+        </div>
+      </div>
+      <div style="font-size:clamp(12px,3.2vw,14px);font-weight:800;letter-spacing:1.3px;color:#0F172A;margin-bottom:4px;">
+        MAHARAJA INSTITUTE OF TECHNOLOGY MYSORE
+      </div>
+      <div style="font-size:11.5px;font-weight:700;letter-spacing:1.1px;color:#1E3A8A;">
+        MITM ABHIPRAYA
+      </div>
+      <div class="mitm-boot-dots" aria-hidden="true">
+        <span></span><span></span><span></span><span></span>
+      </div>
+      <div style="font-size:13px;font-weight:500;color:#475569;">
+        Connecting to MITM Abhipraya...
+      </div>
+    </div>
+  </div>
   <script type="module" src="/src/main.jsx"></script>
 </body>
 

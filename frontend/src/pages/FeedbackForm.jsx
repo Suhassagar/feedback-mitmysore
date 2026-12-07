@@ -22,6 +22,7 @@ import PageTransition from "../components/PageTransition";
 import { jumbleQuestionsForStudent } from "../utils/shuffleUtils";
 import ConfirmModal from "../components/ui/ConfirmModal";
 import LoadingFallback from "../components/ui/LoadingFallback";
+import SubmissionConfirmation from "../components/ui/SubmissionConfirmation";
 import { getCycleName } from "../utils/cycleLabels";
 import "./FeedbackForm.css";
 
@@ -33,6 +34,43 @@ const QUICK_FEEDBACK_OPTIONS = [
   "More interactive discussions needed",
   "Additional study materials required"
 ];
+
+/**
+ * Normalizes a section remark entry into decoupled { chips, text } state,
+ * preserving full backward compatibility with legacy string drafts.
+ */
+function normalizeSectionRemarkEntry(entry) {
+  if (!entry) return { chips: [], text: "" };
+  if (typeof entry === "string") {
+    const trimmed = entry.trim();
+    if (!trimmed) return { chips: [], text: "" };
+    if (QUICK_FEEDBACK_OPTIONS.includes(trimmed)) {
+      return { chips: [trimmed], text: "" };
+    }
+    return { chips: [], text: entry };
+  }
+  if (typeof entry === "object") {
+    const chips = Array.isArray(entry.chips)
+      ? Array.from(new Set(entry.chips.filter((c) => typeof c === "string" && c.trim() !== "").map((c) => c.trim())))
+      : [];
+    const text = typeof entry.text === "string" ? entry.text : "";
+    return { chips, text };
+  }
+  return { chips: [], text: "" };
+}
+
+function normalizeSectionRemarksDraft(rawMap) {
+  if (!rawMap || typeof rawMap !== "object") return {};
+  const normalized = {};
+  for (const [stepKey, stepObj] of Object.entries(rawMap)) {
+    if (!stepObj || typeof stepObj !== "object") continue;
+    normalized[stepKey] = {};
+    for (const [heading, entry] of Object.entries(stepObj)) {
+      normalized[stepKey][heading] = normalizeSectionRemarkEntry(entry);
+    }
+  }
+  return normalized;
+}
 
 // Helper to extract clean initials from faculty names (handles Dr., Prof., etc.)
 function getFacultyInitials(name) {
@@ -120,7 +158,7 @@ export default function FeedbackForm() {
     try {
       if (draftKey) {
         const saved = sessionStorage.getItem(draftKey);
-        if (saved) return JSON.parse(saved).sectionRemarks || {};
+        if (saved) return normalizeSectionRemarksDraft(JSON.parse(saved).sectionRemarks);
       }
     } catch {
       // Ignore JSON parse errors
@@ -173,6 +211,7 @@ export default function FeedbackForm() {
   });
   const [showSubmitModal, setShowSubmitModal] = useState(false);
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const [isSubmitted, setIsSubmitted] = useState(false);
 
   // Dynamic Feedback Authenticity Guard state
   const [submissionAttempt, setSubmissionAttempt] = useState(1);
@@ -191,6 +230,7 @@ export default function FeedbackForm() {
 
   // Auto-sync draft to sessionStorage to protect against accidental tab reload or phone lock
   useEffect(() => {
+    if (isSubmitted) return;
     if (draftKey && (Object.keys(feedbackData).length > 0 || departmentRemark || currentStep > 0)) {
       try {
         sessionStorage.setItem(draftKey, JSON.stringify({
@@ -204,7 +244,7 @@ export default function FeedbackForm() {
         console.warn("Draft auto-sync warning:", e);
       }
     }
-  }, [draftKey, feedbackData, facultyRemarks, sectionRemarks, departmentRemark, currentStep]);
+  }, [isSubmitted, draftKey, feedbackData, facultyRemarks, sectionRemarks, departmentRemark, currentStep]);
 
   // Professional Anonymity & Privacy Guarantee Modal State
   const [showAnonymityModal, setShowAnonymityModal] = useState(() => {
@@ -223,7 +263,7 @@ export default function FeedbackForm() {
 
   // Real-Time Session Status Listener (Immediate Inactive / Expired Eviction)
   useEffect(() => {
-    if (!session_id) return;
+    if (!session_id || isSubmitted) return;
     const socket = io(API_BASE_URL, { withCredentials: true });
 
     socket.on("SESSION_STATUS_CHANGED", (data) => {
@@ -249,7 +289,7 @@ export default function FeedbackForm() {
     return () => {
       socket.disconnect();
     };
-  }, [session_id, draftKey, navigate]);
+  }, [session_id, draftKey, navigate, isSubmitted]);
 
   useEffect(() => {
     if (!session_id) {
@@ -405,8 +445,8 @@ export default function FeedbackForm() {
     for (const { heading, questions: headingQuestions } of sectionsToRender) {
       const avg = calculateSectionAverage(headingQuestions, currentStep);
       if (avg > 0 && avg <= 3.0) {
-        const remark = sectionRemarks[currentStep]?.[heading] || "";
-        if (remark.trim() === "") {
+        const normalized = normalizeSectionRemarkEntry(sectionRemarks[currentStep]?.[heading]);
+        if (normalized.chips.length === 0 && normalized.text.trim() === "") {
           missingRemark = true;
           break;
         }
@@ -448,13 +488,36 @@ export default function FeedbackForm() {
       return;
     }
     setIsSubmitting(true);
-    const feedbackPayload = facultyList.map((faculty, fIndex) => ({
-      faculty_id: faculty.faculty_id,
-      course_id: faculty.course_id,
-      feedback: feedbackData[fIndex],
-      remark: facultyRemarks[fIndex] || "",
-      section_remarks: sectionRemarks[fIndex] || {},
-    }));
+    const sectionsForPruning = orderedSections.length > 0
+      ? orderedSections
+      : Object.entries(groupedQuestions).map(([heading, sectionQuestions]) => ({ heading, questions: sectionQuestions }));
+
+    const feedbackPayload = facultyList.map((faculty, fIndex) => {
+      const prunedSectionRemarks = {};
+      const stepEntries = sectionRemarks[fIndex] || {};
+
+      for (const { heading, questions: headingQuestions } of sectionsForPruning) {
+        const avg = calculateSectionAverage(headingQuestions, fIndex);
+        if (avg > 0 && avg <= 3.0) {
+          const normalized = normalizeSectionRemarkEntry(stepEntries[heading]);
+          const cleanText = normalized.text.trim();
+          if (normalized.chips.length > 0 || cleanText !== "") {
+            prunedSectionRemarks[heading] = {
+              chips: normalized.chips,
+              text: cleanText
+            };
+          }
+        }
+      }
+
+      return {
+        faculty_id: faculty.faculty_id,
+        course_id: faculty.course_id,
+        feedback: feedbackData[fIndex],
+        remark: facultyRemarks[fIndex] || "",
+        section_remarks: prunedSectionRemarks,
+      };
+    });
 
     const maxAttempts = 3;
     let attempt = 0;
@@ -542,10 +605,9 @@ export default function FeedbackForm() {
         // continue
       }
 
-      toast.success("Feedback submitted successfully.");
       setShowSubmitModal(false);
       setShowIntegrityModal(false);
-      navigate("/");
+      setIsSubmitted(true);
     } else if (!integrityInterception) {
       toast.dismiss('retry-toast');
       console.error("Submission failed after attempts:", lastError?.response?.data || lastError?.message);
@@ -553,6 +615,16 @@ export default function FeedbackForm() {
     }
     setIsSubmitting(false);
   };
+
+  if (isSubmitted) {
+    return (
+      <SubmissionConfirmation
+        durationMs={4000}
+        cycleLabel={getCycleName(currentCycle, totalCycles)}
+        onComplete={() => navigate("/", { replace: true })}
+      />
+    );
+  }
 
   if (loading) {
     return <LoadingFallback message="Loading Course Evaluation Form..." />;
@@ -873,61 +945,84 @@ export default function FeedbackForm() {
                     </ul>
 
                     {/* Contextual Feedback on Low Scores */}
-                    {isLowScore && (
-                      <div className="eval-low-score-box">
-                        <h4 className="eval-low-score-heading">
-                          Section Feedback (Current Section Average: {sectionAvg} / 5.0)
-                        </h4>
-                        <p className="eval-low-score-desc">
-                          Please select an area for improvement or enter specific feedback to help improve course delivery:
-                        </p>
+                    {isLowScore && (() => {
+                      const currentEntry = normalizeSectionRemarkEntry(sectionRemarks[currentStep]?.[heading]);
+                      return (
+                        <div className="eval-low-score-box">
+                          <div className="eval-low-score-top">
+                            <h4 className="eval-low-score-heading">
+                              Section Feedback (Current Section Average: {sectionAvg} / 5.0)
+                            </h4>
+                            {(currentEntry.chips.length > 0 || currentEntry.text.trim() !== "") && (
+                              <span className="eval-low-score-status">
+                                {currentEntry.chips.length > 0 && `${currentEntry.chips.length} tag${currentEntry.chips.length > 1 ? "s" : ""} selected`}
+                                {currentEntry.chips.length > 0 && currentEntry.text.trim() !== "" && " + "}
+                                {currentEntry.text.trim() !== "" && "Custom note"}
+                              </span>
+                            )}
+                          </div>
+                          <p className="eval-low-score-desc">
+                            Select one or more quick-feedback tags and/or add your own explanation below — both are preserved independently:
+                          </p>
 
-                        <div className="eval-chips-row">
-                          {QUICK_FEEDBACK_OPTIONS.map((chip) => {
-                            const isSelected = sectionRemarks[currentStep]?.[heading] === chip;
-                            return (
-                              <button
-                                key={chip}
-                                type="button"
-                                className={`eval-chip-btn ${isSelected ? "active" : ""}`}
-                                onClick={() => {
-                                  setSectionRemarks((prev) => ({
-                                    ...prev,
-                                    [currentStep]: {
-                                      ...(prev[currentStep] || {}),
-                                      [heading]: isSelected ? "" : chip
+                          <div className="eval-chips-row">
+                            {QUICK_FEEDBACK_OPTIONS.map((chip) => {
+                              const isSelected = currentEntry.chips.includes(chip);
+                              return (
+                                <button
+                                  key={chip}
+                                  type="button"
+                                  className={`eval-chip-btn ${isSelected ? "active" : ""}`}
+                                  onClick={() => {
+                                    setSectionRemarks((prev) => {
+                                      const existing = normalizeSectionRemarkEntry(prev[currentStep]?.[heading]);
+                                      const nextChips = isSelected
+                                        ? existing.chips.filter((c) => c !== chip)
+                                        : [...existing.chips, chip];
+                                      return {
+                                        ...prev,
+                                        [currentStep]: {
+                                          ...(prev[currentStep] || {}),
+                                          [heading]: {
+                                            chips: nextChips,
+                                            text: existing.text
+                                          }
+                                        }
+                                      };
+                                    });
+                                  }}
+                                >
+                                  {isSelected && <Check size={12} />} {chip}
+                                </button>
+                              );
+                            })}
+                          </div>
+
+                          <textarea
+                            className="eval-input-text"
+                            rows={2}
+                            placeholder="Optional: type specific feedback or additional details for this section..."
+                            value={currentEntry.text}
+                            onChange={(e) => {
+                              const val = e.target.value;
+                              setSectionRemarks((prev) => {
+                                const existing = normalizeSectionRemarkEntry(prev[currentStep]?.[heading]);
+                                return {
+                                  ...prev,
+                                  [currentStep]: {
+                                    ...(prev[currentStep] || {}),
+                                    [heading]: {
+                                      chips: existing.chips,
+                                      text: val
                                     }
-                                  }));
-                                }}
-                              >
-                                {isSelected && <Check size={12} />} {chip}
-                              </button>
-                            );
-                          })}
+                                  }
+                                };
+                              });
+                            }}
+                          />
                         </div>
-
-                        <textarea
-                          className="eval-input-text"
-                          rows={2}
-                          placeholder="Optional specific suggestion for this section..."
-                          value={
-                            QUICK_FEEDBACK_OPTIONS.includes(sectionRemarks[currentStep]?.[heading])
-                              ? ""
-                              : sectionRemarks[currentStep]?.[heading] || ""
-                          }
-                          onChange={(e) => {
-                            const val = e.target.value;
-                            setSectionRemarks((prev) => ({
-                              ...prev,
-                              [currentStep]: {
-                                ...(prev[currentStep] || {}),
-                                [heading]: val
-                              }
-                            }));
-                          }}
-                        />
-                      </div>
-                    )}
+                      );
+                    })()}
                   </div>
                 );
               })}

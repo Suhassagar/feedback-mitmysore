@@ -183,8 +183,34 @@ const getFacultyByDept = async (req, res) => {
         'f.joining_date',
         'f.profile_picture_url',
         db.raw('(SELECT COUNT(*) FROM global_assign a WHERE UPPER(TRIM(a.faculty_id)) = UPPER(TRIM(f.faculty_id)) AND UPPER(TRIM(a.dept_id)) = UPPER(TRIM(f.dept_id))) as totalSubjects'),
-        db.raw('(SELECT ROUND(COALESCE(AVG(sf.rating), 0), 2) FROM global_student_feedback sf WHERE UPPER(TRIM(sf.faculty_id)) = UPPER(TRIM(f.faculty_id)) AND UPPER(TRIM(sf.dept_id)) = UPPER(TRIM(f.dept_id)) AND sf.is_genuine = 1) as avg_rating'),
-        db.raw('(SELECT COUNT(sf.rating) FROM global_student_feedback sf WHERE UPPER(TRIM(sf.faculty_id)) = UPPER(TRIM(f.faculty_id)) AND UPPER(TRIM(sf.dept_id)) = UPPER(TRIM(f.dept_id)) AND sf.is_genuine = 1) as total_feedback')
+        db.raw(`COALESCE(
+          (SELECT ROUND(AVG(sf.rating), 2)
+           FROM global_student_feedback sf
+           WHERE UPPER(TRIM(sf.faculty_id)) = UPPER(TRIM(f.faculty_id))
+             AND UPPER(TRIM(sf.dept_id)) = UPPER(TRIM(f.dept_id))
+             AND COALESCE(sf.is_genuine, 1) = 1),
+          (SELECT ROUND(SUM(sc.total_score_sum) / NULLIF(SUM(sc.ratings_count), 0), 2)
+           FROM global_faculty_scorecards sc
+           WHERE UPPER(TRIM(sc.faculty_id)) = UPPER(TRIM(f.faculty_id))
+             AND UPPER(TRIM(sc.dept_id)) = UPPER(TRIM(f.dept_id))),
+          0
+        ) as avg_rating`),
+        db.raw(`CASE
+          WHEN (SELECT COUNT(sf.rating)
+                FROM global_student_feedback sf
+                WHERE UPPER(TRIM(sf.faculty_id)) = UPPER(TRIM(f.faculty_id))
+                  AND UPPER(TRIM(sf.dept_id)) = UPPER(TRIM(f.dept_id))
+                  AND COALESCE(sf.is_genuine, 1) = 1) > 0
+          THEN (SELECT COUNT(sf.rating)
+                FROM global_student_feedback sf
+                WHERE UPPER(TRIM(sf.faculty_id)) = UPPER(TRIM(f.faculty_id))
+                  AND UPPER(TRIM(sf.dept_id)) = UPPER(TRIM(f.dept_id))
+                  AND COALESCE(sf.is_genuine, 1) = 1)
+          ELSE COALESCE((SELECT SUM(sc.ratings_count)
+                FROM global_faculty_scorecards sc
+                WHERE UPPER(TRIM(sc.faculty_id)) = UPPER(TRIM(f.faculty_id))
+                  AND UPPER(TRIM(sc.dept_id)) = UPPER(TRIM(f.dept_id))), 0)
+        END as total_feedback`)
       );
     res.json(rows);
   } catch (err) {
@@ -474,9 +500,16 @@ const removeFacultyAssignment = async (req, res) => {
 const getFacultyAssignedSubjects = async (req, res) => {
   const { faculty_id } = req.params;
   const dept_id = req.session?.dept_id || req.query?.dept_id || req.query?.dept;
+  const cycleNum = parseInt(req.query?.cycle, 10);
+  const hasCycleFilter = !isNaN(cycleNum) && cycleNum >= 1 && cycleNum <= 4;
+
   try {
     const cleanFacultyId = String(faculty_id || '').trim();
     const cleanDeptId = String(dept_id || '').trim().toUpperCase();
+    const sfBindings = hasCycleFilter ? [cleanDeptId, cycleNum] : [cleanDeptId];
+    const scBindings = hasCycleFilter ? [cleanDeptId, cycleNum] : [cleanDeptId];
+    const sfCycleClause = hasCycleFilter ? ' AND sf.cycle_number = ?' : '';
+    const scCycleClause = hasCycleFilter ? ' AND sc.cycle_number = ?' : '';
 
     const rows = await db('global_assign as a')
       .join('global_course as c', function() {
@@ -486,17 +519,63 @@ const getFacultyAssignedSubjects = async (req, res) => {
       .whereRaw('UPPER(TRIM(a.faculty_id)) = ? AND UPPER(TRIM(a.dept_id)) = ?', [cleanFacultyId.toUpperCase(), cleanDeptId])
       .select(
         'a.course_code', 'c.course_id', 'c.course_name', 'a.sem', 'a.section',
-        db.raw(`(
-          SELECT ROUND(COALESCE(AVG(sf.rating), 0), 2)
-          FROM global_student_feedback sf
-          JOIN global_sessions s ON sf.session_id = s.session_id AND UPPER(TRIM(sf.dept_id)) = UPPER(TRIM(s.dept_id))
-          WHERE UPPER(TRIM(sf.faculty_id)) = UPPER(TRIM(a.faculty_id))
-            AND UPPER(TRIM(sf.course_id)) = UPPER(TRIM(a.course_code))
-            AND UPPER(TRIM(sf.dept_id)) = ?
-            AND s.sem = a.sem
-            AND UPPER(TRIM(s.section)) = UPPER(TRIM(a.section))
-            AND sf.is_genuine = 1
-        ) as avg_rating`, [cleanDeptId])
+        db.raw(`COALESCE(
+          (
+            SELECT ROUND(AVG(sf.rating), 2)
+            FROM global_student_feedback sf
+            JOIN global_sessions s ON sf.session_id = s.session_id AND UPPER(TRIM(sf.dept_id)) = UPPER(TRIM(s.dept_id))
+            WHERE UPPER(TRIM(sf.faculty_id)) = UPPER(TRIM(a.faculty_id))
+              AND UPPER(TRIM(sf.course_id)) = UPPER(TRIM(a.course_code))
+              AND UPPER(TRIM(sf.dept_id)) = ?
+              AND s.sem = a.sem
+              AND UPPER(TRIM(s.section)) = UPPER(TRIM(a.section))
+              AND COALESCE(sf.is_genuine, 1) = 1${sfCycleClause}
+          ),
+          (
+            SELECT ROUND(SUM(sc.total_score_sum) / NULLIF(SUM(sc.ratings_count), 0), 2)
+            FROM global_faculty_scorecards sc
+            JOIN global_sessions s ON sc.session_id = s.session_id AND UPPER(TRIM(sc.dept_id)) = UPPER(TRIM(s.dept_id))
+            WHERE UPPER(TRIM(sc.faculty_id)) = UPPER(TRIM(a.faculty_id))
+              AND UPPER(TRIM(sc.course_id)) = UPPER(TRIM(a.course_code))
+              AND UPPER(TRIM(sc.dept_id)) = ?
+              AND s.sem = a.sem
+              AND UPPER(TRIM(s.section)) = UPPER(TRIM(a.section))${scCycleClause}
+          )
+        ) as avg_rating`, [...sfBindings, ...scBindings]),
+        db.raw(`CASE
+          WHEN (
+            SELECT COUNT(sf.rating)
+            FROM global_student_feedback sf
+            JOIN global_sessions s ON sf.session_id = s.session_id AND UPPER(TRIM(sf.dept_id)) = UPPER(TRIM(s.dept_id))
+            WHERE UPPER(TRIM(sf.faculty_id)) = UPPER(TRIM(a.faculty_id))
+              AND UPPER(TRIM(sf.course_id)) = UPPER(TRIM(a.course_code))
+              AND UPPER(TRIM(sf.dept_id)) = ?
+              AND s.sem = a.sem
+              AND UPPER(TRIM(s.section)) = UPPER(TRIM(a.section))
+              AND COALESCE(sf.is_genuine, 1) = 1${sfCycleClause}
+          ) > 0
+          THEN (
+            SELECT COUNT(sf.rating)
+            FROM global_student_feedback sf
+            JOIN global_sessions s ON sf.session_id = s.session_id AND UPPER(TRIM(sf.dept_id)) = UPPER(TRIM(s.dept_id))
+            WHERE UPPER(TRIM(sf.faculty_id)) = UPPER(TRIM(a.faculty_id))
+              AND UPPER(TRIM(sf.course_id)) = UPPER(TRIM(a.course_code))
+              AND UPPER(TRIM(sf.dept_id)) = ?
+              AND s.sem = a.sem
+              AND UPPER(TRIM(s.section)) = UPPER(TRIM(a.section))
+              AND COALESCE(sf.is_genuine, 1) = 1${sfCycleClause}
+          )
+          ELSE COALESCE((
+            SELECT SUM(sc.ratings_count)
+            FROM global_faculty_scorecards sc
+            JOIN global_sessions s ON sc.session_id = s.session_id AND UPPER(TRIM(sc.dept_id)) = UPPER(TRIM(s.dept_id))
+            WHERE UPPER(TRIM(sc.faculty_id)) = UPPER(TRIM(a.faculty_id))
+              AND UPPER(TRIM(sc.course_id)) = UPPER(TRIM(a.course_code))
+              AND UPPER(TRIM(sc.dept_id)) = ?
+              AND s.sem = a.sem
+              AND UPPER(TRIM(s.section)) = UPPER(TRIM(a.section))${scCycleClause}
+          ), 0)
+        END as ratings_count`, [...sfBindings, ...sfBindings, ...scBindings])
       );
     res.json(rows);
   } catch (err) {

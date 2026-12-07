@@ -22,6 +22,7 @@ export default function SessionExportModal({
   const [expandedFaculty, setExpandedFaculty] = useState(null);
   const [activeTab, setActiveTab] = useState("faculty"); // "faculty" | "matrix"
   const [selectedCycle, setSelectedCycle] = useState("all"); // "all" | "1" | "2" | "3" | "4"
+  const [includeGraphs, setIncludeGraphs] = useState(true);
 
   useEffect(() => {
     setSelectedCycle("all");
@@ -120,7 +121,8 @@ export default function SessionExportModal({
         faculties,
         questionBreakdown,
         academicYear: session.academic_year || "2025–2026",
-        cycleInfo: reportData?.cycle_info
+        cycleInfo: reportData?.cycle_info,
+        includeGraphs
       });
       const cycleLabel = reportData?.cycle_info?.selected_cycle_name || `Session #${sessionId}`;
       toast.success(`${cycleLabel} PDF report downloaded successfully`);
@@ -132,17 +134,18 @@ export default function SessionExportModal({
     }
   };
 
-  const handleExportExcel = () => {
+  const handleExportExcel = async () => {
     if (!reportData) return;
     try {
       setDownloadingFormat("excel");
-      exportSessionConsolidatedExcel({
+      await exportSessionConsolidatedExcel({
         session,
         turnout,
         sessionOverallRating: overallRating,
         faculties,
         questionBreakdown,
         sectionComparativeMatrix: resolvedSectionMatrix,
+        includeCharts: includeGraphs,
         academicYear: session.academic_year || "2025–2026",
         cycleInfo: reportData?.cycle_info
       });
@@ -537,16 +540,30 @@ export default function SessionExportModal({
                                 flexDirection: "column",
                                 gap: "8px"
                               }}>
-                                <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+                                <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: "6px" }}>
                                   <div style={{ display: "flex", alignItems: "center", gap: "6px" }}>
                                     <Layers size={13} color="#475569" />
                                     <span style={{ fontSize: "10.5px", fontWeight: "700", textTransform: "uppercase", color: "#475569", letterSpacing: "0.5px" }}>
-                                      Section-Wise Criteria Averages
+                                      Section-Wise Criteria & 1–5 Distribution
                                     </span>
                                   </div>
-                                  <span style={{ fontSize: "10.5px", color: "#64748B", fontWeight: "500" }}>
-                                    {f.feedbacks_count || turnout.completed_students || 0} student evaluations
-                                  </span>
+                                  <div style={{ display: "flex", alignItems: "center", gap: "8px", fontSize: "10px", fontWeight: "700", color: "#475569" }}>
+                                    {[
+                                      { n: 1, c: "#3366CC" },
+                                      { n: 2, c: "#DC3912" },
+                                      { n: 3, c: "#FF9900" },
+                                      { n: 4, c: "#109618" },
+                                      { n: 5, c: "#990099" }
+                                    ].map((item) => (
+                                      <span key={item.n} style={{ display: "inline-flex", alignItems: "center", gap: "3px" }}>
+                                        <span style={{ width: "7px", height: "7px", borderRadius: "2px", background: item.c }} />
+                                        {item.n}
+                                      </span>
+                                    ))}
+                                    <span style={{ fontSize: "10.5px", color: "#64748B", fontWeight: "500", marginLeft: "4px" }}>
+                                      • {f.feedbacks_count || turnout.completed_students || 0} evals
+                                    </span>
+                                  </div>
                                 </div>
 
                                 <div style={{
@@ -565,52 +582,80 @@ export default function SessionExportModal({
                                       const sPct = sec.score_percentage || ((sVal / 5) * 100).toFixed(1);
                                       const sColor = sVal >= 4.0 ? "#166534" : sVal >= 3.0 ? "#B45309" : "#B91C1C";
                                       const sBg = sVal >= 4.0 ? "#DCFCE7" : sVal >= 3.0 ? "#FEF3C7" : "#FEE2E2";
+                                      const dist = sec.rating_distribution || {};
+                                      const maxBucket = Math.max(1, dist[1] || 0, dist[2] || 0, dist[3] || 0, dist[4] || 0, dist[5] || 0);
+                                      const hasDist = (dist.total || 0) > 0;
                                       return (
                                         <div
                                           key={sIdx}
                                           style={{
-                                            padding: "7px 11px",
+                                            padding: "8px 11px",
                                             display: "flex",
-                                            justifyContent: "space-between",
-                                            alignItems: "center",
-                                            gap: "10px",
+                                            flexDirection: "column",
+                                            gap: "6px",
                                             borderBottom: sIdx < f.sections.length - 1 ? "1px solid #F1F5F9" : "none",
                                             fontSize: "11.5px"
                                           }}
                                         >
-                                          <div style={{ display: "flex", alignItems: "baseline", gap: "6px", minWidth: 0 }}>
-                                            <span style={{
-                                              fontWeight: "700",
-                                              color: "#1E3A8A",
-                                              fontSize: "10px",
-                                              flexShrink: 0,
-                                              background: "#EFF6FF",
-                                              padding: "1px 6px",
-                                              borderRadius: "4px"
-                                            }}>
-                                              Sec {sIdx + 1}
-                                            </span>
-                                            <span style={{ fontWeight: "600", color: "#1E293B", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }} title={sec.heading}>
-                                              {sec.heading}
-                                            </span>
-                                            {sec.question_range && (
-                                              <span style={{ fontSize: "10px", color: "#94A3B8", flexShrink: 0 }}>
-                                                ({sec.question_range})
+                                          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "10px" }}>
+                                            <div style={{ display: "flex", alignItems: "baseline", gap: "6px", minWidth: 0 }}>
+                                              <span style={{
+                                                fontWeight: "700",
+                                                color: "#1E3A8A",
+                                                fontSize: "10px",
+                                                flexShrink: 0,
+                                                background: "#EFF6FF",
+                                                padding: "1px 6px",
+                                                borderRadius: "4px"
+                                              }}>
+                                                Sec {sIdx + 1}
                                               </span>
-                                            )}
+                                              <span style={{ fontWeight: "600", color: "#1E293B", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }} title={sec.heading}>
+                                                {sec.heading}
+                                              </span>
+                                              {sec.question_range && (
+                                                <span style={{ fontSize: "10px", color: "#94A3B8", flexShrink: 0 }}>
+                                                  ({sec.question_range})
+                                                </span>
+                                              )}
+                                            </div>
+                                            <div style={{ display: "flex", alignItems: "center", gap: "6px", flexShrink: 0 }}>
+                                              <span style={{
+                                                fontWeight: "700",
+                                                color: sColor,
+                                                background: sBg,
+                                                padding: "2px 7px",
+                                                borderRadius: "5px",
+                                                fontSize: "11px"
+                                              }}>
+                                                ★ {sec.avg_rating} ({sPct}%)
+                                              </span>
+                                            </div>
                                           </div>
-                                          <div style={{ display: "flex", alignItems: "center", gap: "6px", flexShrink: 0 }}>
-                                            <span style={{
-                                              fontWeight: "700",
-                                              color: sColor,
-                                              background: sBg,
-                                              padding: "2px 7px",
-                                              borderRadius: "5px",
-                                              fontSize: "11px"
-                                            }}>
-                                              ★ {sec.avg_rating} ({sPct}%)
-                                            </span>
-                                          </div>
+
+                                          {hasDist && (
+                                            <div style={{ display: "flex", flexDirection: "column", gap: "2px", paddingLeft: "4px" }}>
+                                              {[
+                                                { n: 1, c: "#3366CC" },
+                                                { n: 2, c: "#DC3912" },
+                                                { n: 3, c: "#FF9900" },
+                                                { n: 4, c: "#109618" },
+                                                { n: 5, c: "#990099" }
+                                              ].map((bar) => {
+                                                const cnt = dist[bar.n] || 0;
+                                                const barW = Math.round((cnt / maxBucket) * 100);
+                                                return (
+                                                  <div key={bar.n} style={{ display: "flex", alignItems: "center", gap: "6px", fontSize: "9.5px" }}>
+                                                    <span style={{ width: "8px", fontWeight: "700", color: "#64748B", textAlign: "right" }}>{bar.n}</span>
+                                                    <div style={{ flex: 1, height: "5px", background: "#F1F5F9", borderRadius: "2px", overflow: "hidden" }}>
+                                                      <div style={{ width: `${barW}%`, height: "100%", background: bar.c, borderRadius: "2px", transition: "width 0.2s" }} />
+                                                    </div>
+                                                    <span style={{ width: "22px", fontWeight: "700", color: cnt > 0 ? "#334155" : "#94A3B8", textAlign: "right" }}>{cnt}</span>
+                                                  </div>
+                                                );
+                                              })}
+                                            </div>
+                                          )}
                                         </div>
                                       );
                                     })
@@ -698,6 +743,29 @@ export default function SessionExportModal({
                     </table>
                   </div>
                 )}
+              </div>
+
+              {/* Graph Option Toggle */}
+              <div style={{
+                display: "flex",
+                justifyContent: "space-between",
+                alignItems: "center",
+                padding: "8px 12px",
+                borderRadius: "10px",
+                background: "#F8FAFC",
+                border: "1px solid #E2E8F0"
+              }}>
+                <label style={{ display: "flex", alignItems: "center", gap: "8px", fontSize: "12.5px", fontWeight: "600", color: "#1E293B", cursor: "pointer" }}>
+                  <input
+                    type="checkbox"
+                    checked={includeGraphs}
+                    onChange={(e) => setIncludeGraphs(e.target.checked)}
+                  />
+                  <span>Include Per-Faculty Horizontal 1–5 Rating Graphs (PDF & Excel)</span>
+                </label>
+                <span style={{ fontSize: "11px", color: "#64748B", fontWeight: "500" }}>
+                  Section response breakdown
+                </span>
               </div>
 
               {/* Export Format Action Cards */}
@@ -800,7 +868,7 @@ export default function SessionExportModal({
                     <div style={{ fontSize: "13px", fontWeight: "600", color: "#0F172A" }}>
                       {downloadingFormat === "excel" ? "Generating..." : "Export Excel (.xlsx)"}
                     </div>
-                    <div style={{ fontSize: "11px", color: "#64748B" }}>Multi-Sheet Workbook</div>
+                    <div style={{ fontSize: "11px", color: "#64748B" }}>Multi-Sheet + Graphs</div>
                   </div>
                 </button>
               </div>

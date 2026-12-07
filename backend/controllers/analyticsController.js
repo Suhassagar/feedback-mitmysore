@@ -52,6 +52,33 @@ const getDepartmentAnalytics = async (req, res) => {
   }
 };
 
+const getSectionCategory = (ratingNum) => {
+  if (!Number.isFinite(ratingNum) || ratingNum <= 0) return 'N/A';
+  if (ratingNum >= 4.5) return 'Exemplary';
+  if (ratingNum >= 4.0) return 'Very Good';
+  if (ratingNum >= 3.5) return 'Good';
+  if (ratingNum >= 3.0) return 'Satisfactory';
+  return 'Needs Improvement';
+};
+
+const formatSectionStatRow = (row) => {
+  const avgNum = parseFloat(row.avg_rating || 0);
+  const r1 = parseInt(row.r1, 10) || 0;
+  const r2 = parseInt(row.r2, 10) || 0;
+  const r3 = parseInt(row.r3, 10) || 0;
+  const r4 = parseInt(row.r4, 10) || 0;
+  const r5 = parseInt(row.r5, 10) || 0;
+  const total = parseInt(row.total, 10) || (r1 + r2 + r3 + r4 + r5);
+  return {
+    heading: row.section_heading,
+    section_heading: row.section_heading,
+    avg_rating: avgNum.toFixed(2),
+    score_percentage: ((avgNum / 5) * 100).toFixed(1),
+    performance_category: getSectionCategory(avgNum),
+    rating_distribution: { 1: r1, 2: r2, 3: r3, 4: r4, 5: r5, total }
+  };
+};
+
 const getFacultyAnalytics = async (req, res) => {
   const { faculty_id } = req.params;
   const { course_id, sem, section, cycle } = req.query;
@@ -100,16 +127,16 @@ const getFacultyAnalytics = async (req, res) => {
 
     const effectiveDeptId = (role === 'department' ? session_dept_id : (facultyRecord.dept_id || '')).trim();
 
-    const applyScorecardFilter = (query) => {
+    const applyScorecardFilter = (query, alias = 'sc', courseCol = 'course_id') => {
       if (hasScopedFilter) {
         query.andWhere(function() {
-          this.whereRaw('UPPER(TRIM(sc.course_id)) = ?', [cleanCourseId])
+          this.whereRaw(`UPPER(TRIM(${alias}.${courseCol})) = ?`, [cleanCourseId])
             .andWhere('s.sem', cleanSem)
             .andWhereRaw('UPPER(TRIM(s.section)) = ?', [cleanSection]);
         });
       }
       if (hasCycleFilter) {
-        query.andWhere('sc.cycle_number', cycleNum);
+        query.andWhere(`${alias}.cycle_number`, cycleNum);
       }
     };
 
@@ -120,59 +147,139 @@ const getFacultyAnalytics = async (req, res) => {
       .select('f.faculty_id', 'f.name', 'f.email', 'f.position as designation', 'd.dept_name', 'f.dept_id', 'f.joining_date', 'f.dob', 'f.profile_picture_url')
       .first();
 
-    // 1. Overall Stats
-    let statsQuery = db('global_faculty_scorecards as sc')
+    // 1. Canonical Overall Stats & Distribution (Primary: global_student_feedback; Fallback: global_faculty_scorecards)
+    let sfStatsQuery = db('global_student_feedback as sf')
       .leftJoin('global_sessions as s', function() {
-        this.on('sc.session_id', '=', 's.session_id').andOn(db.raw('UPPER(sc.dept_id) = UPPER(s.dept_id)'));
+        this.on('sf.session_id', '=', 's.session_id').andOn(db.raw('UPPER(sf.dept_id) = UPPER(s.dept_id)'));
       })
-      .whereRaw('LOWER(sc.faculty_id) = ?', [cleanFacultyId.toLowerCase()])
+      .whereRaw('LOWER(TRIM(sf.faculty_id)) = ? AND COALESCE(sf.is_genuine, 1) = 1', [cleanFacultyId.toLowerCase()])
       .select(
-        db.raw('ROUND(COALESCE(SUM(sc.total_score_sum) / NULLIF(SUM(sc.ratings_count), 0), 0), 2) as avg_rating'),
-        db.raw('COALESCE(SUM(sc.ratings_count), 0) as total_feedback')
+        db.raw('ROUND(COALESCE(AVG(sf.rating), 0), 2) as avg_rating'),
+        db.raw('COUNT(sf.rating) as total_feedback'),
+        db.raw('COALESCE(SUM(CASE WHEN sf.rating >= 4.5 THEN 1 ELSE 0 END), 0) as excellent'),
+        db.raw('COALESCE(SUM(CASE WHEN sf.rating >= 3.5 AND sf.rating < 4.5 THEN 1 ELSE 0 END), 0) as good'),
+        db.raw('COALESCE(SUM(CASE WHEN sf.rating >= 2.5 AND sf.rating < 3.5 THEN 1 ELSE 0 END), 0) as average'),
+        db.raw('COALESCE(SUM(CASE WHEN sf.rating < 2.5 THEN 1 ELSE 0 END), 0) as poor')
       );
-      
-    if (effectiveDeptId) {
-      statsQuery = statsQuery.andWhereRaw('UPPER(sc.dept_id) = UPPER(?)', [effectiveDeptId]);
-    }
-    applyScorecardFilter(statsQuery);
-    const stats = await statsQuery.first();
 
-    // 2. Rating Distribution
-    let distQuery = db('global_faculty_scorecards as sc')
-      .leftJoin('global_sessions as s', function() {
-        this.on('sc.session_id', '=', 's.session_id').andOn(db.raw('UPPER(sc.dept_id) = UPPER(s.dept_id)'));
-      })
-      .whereRaw('LOWER(sc.faculty_id) = ?', [cleanFacultyId.toLowerCase()])
-      .select(
-        db.raw('COALESCE(SUM(sc.excellent_count), 0) as excellent'),
-        db.raw('COALESCE(SUM(sc.good_count), 0) as good'),
-        db.raw('COALESCE(SUM(sc.average_count), 0) as average'),
-        db.raw('COALESCE(SUM(sc.poor_count), 0) as poor')
-      );
-      
     if (effectiveDeptId) {
-      distQuery = distQuery.andWhereRaw('UPPER(sc.dept_id) = UPPER(?)', [effectiveDeptId]);
+      sfStatsQuery = sfStatsQuery.andWhereRaw('UPPER(TRIM(sf.dept_id)) = UPPER(?)', [effectiveDeptId]);
     }
-    applyScorecardFilter(distQuery);
-    const distribution = await distQuery.first();
+    applyScorecardFilter(sfStatsQuery, 'sf');
+    const sfStats = await sfStatsQuery.first();
 
-    // 3. Trend Data
-    let trendQuery = db('global_faculty_scorecards as sc')
-      .join('global_sessions as s', function() {
-        this.on('sc.session_id', '=', 's.session_id').andOn(db.raw('UPPER(sc.dept_id) = UPPER(s.dept_id)'));
-      })
-      .whereRaw('LOWER(sc.faculty_id) = ?', [cleanFacultyId.toLowerCase()])
-      .select('s.sem', db.raw('ROUND(COALESCE(SUM(sc.total_score_sum) / NULLIF(SUM(sc.ratings_count), 0), 0), 2) as avg_rating'))
-      .groupBy('s.sem')
-      .orderBy('s.sem', 'asc');
-      
-    if (effectiveDeptId) {
-      trendQuery = trendQuery.andWhereRaw('UPPER(sc.dept_id) = UPPER(?)', [effectiveDeptId]);
+    const useRawFeedback = Number(sfStats?.total_feedback || 0) > 0;
+    let stats = null;
+    let distribution = null;
+    let trendData = [];
+    let subjectData = [];
+
+    if (useRawFeedback) {
+      stats = { avg_rating: sfStats.avg_rating, total_feedback: Number(sfStats.total_feedback) };
+      distribution = {
+        excellent: sfStats.excellent,
+        good: sfStats.good,
+        average: sfStats.average,
+        poor: sfStats.poor
+      };
+
+      let sfTrendQuery = db('global_student_feedback as sf')
+        .join('global_sessions as s', function() {
+          this.on('sf.session_id', '=', 's.session_id').andOn(db.raw('UPPER(sf.dept_id) = UPPER(s.dept_id)'));
+        })
+        .whereRaw('LOWER(TRIM(sf.faculty_id)) = ? AND COALESCE(sf.is_genuine, 1) = 1', [cleanFacultyId.toLowerCase()])
+        .select('s.sem', db.raw('ROUND(COALESCE(AVG(sf.rating), 0), 2) as avg_rating'))
+        .groupBy('s.sem')
+        .orderBy('s.sem', 'asc');
+      if (effectiveDeptId) {
+        sfTrendQuery = sfTrendQuery.andWhereRaw('UPPER(TRIM(sf.dept_id)) = UPPER(?)', [effectiveDeptId]);
+      }
+      applyScorecardFilter(sfTrendQuery, 'sf');
+      trendData = await sfTrendQuery;
+
+      let sfSubjectQuery = db('global_student_feedback as sf')
+        .join('global_course as c', function() {
+          this.on(db.raw('UPPER(TRIM(sf.course_id)) = UPPER(TRIM(c.course_code))'))
+            .andOn(db.raw('UPPER(TRIM(sf.dept_id)) = UPPER(TRIM(c.dept_id))'));
+        })
+        .leftJoin('global_sessions as s', function() {
+          this.on('sf.session_id', '=', 's.session_id').andOn(db.raw('UPPER(sf.dept_id) = UPPER(s.dept_id)'));
+        })
+        .whereRaw('LOWER(TRIM(sf.faculty_id)) = ? AND COALESCE(sf.is_genuine, 1) = 1', [cleanFacultyId.toLowerCase()])
+        .select('c.course_name', 'c.course_code', db.raw('ROUND(COALESCE(AVG(sf.rating), 0), 2) as avg_rating'))
+        .groupBy('sf.course_id', 'c.course_name', 'c.course_code');
+      if (effectiveDeptId) {
+        sfSubjectQuery = sfSubjectQuery.andWhereRaw('UPPER(TRIM(sf.dept_id)) = UPPER(?)', [effectiveDeptId]);
+      }
+      applyScorecardFilter(sfSubjectQuery, 'sf');
+      subjectData = await sfSubjectQuery;
+    } else {
+      // Fallback to pre-aggregated scorecards when raw feedback table has 0 matching rows
+      let statsQuery = db('global_faculty_scorecards as sc')
+        .leftJoin('global_sessions as s', function() {
+          this.on('sc.session_id', '=', 's.session_id').andOn(db.raw('UPPER(sc.dept_id) = UPPER(s.dept_id)'));
+        })
+        .whereRaw('LOWER(sc.faculty_id) = ?', [cleanFacultyId.toLowerCase()])
+        .select(
+          db.raw('ROUND(COALESCE(SUM(sc.total_score_sum) / NULLIF(SUM(sc.ratings_count), 0), 0), 2) as avg_rating'),
+          db.raw('COALESCE(SUM(sc.ratings_count), 0) as total_feedback')
+        );
+      if (effectiveDeptId) {
+        statsQuery = statsQuery.andWhereRaw('UPPER(sc.dept_id) = UPPER(?)', [effectiveDeptId]);
+      }
+      applyScorecardFilter(statsQuery, 'sc');
+      stats = await statsQuery.first();
+
+      let distQuery = db('global_faculty_scorecards as sc')
+        .leftJoin('global_sessions as s', function() {
+          this.on('sc.session_id', '=', 's.session_id').andOn(db.raw('UPPER(sc.dept_id) = UPPER(s.dept_id)'));
+        })
+        .whereRaw('LOWER(sc.faculty_id) = ?', [cleanFacultyId.toLowerCase()])
+        .select(
+          db.raw('COALESCE(SUM(sc.excellent_count), 0) as excellent'),
+          db.raw('COALESCE(SUM(sc.good_count), 0) as good'),
+          db.raw('COALESCE(SUM(sc.average_count), 0) as average'),
+          db.raw('COALESCE(SUM(sc.poor_count), 0) as poor')
+        );
+      if (effectiveDeptId) {
+        distQuery = distQuery.andWhereRaw('UPPER(sc.dept_id) = UPPER(?)', [effectiveDeptId]);
+      }
+      applyScorecardFilter(distQuery, 'sc');
+      distribution = await distQuery.first();
+
+      let trendQuery = db('global_faculty_scorecards as sc')
+        .join('global_sessions as s', function() {
+          this.on('sc.session_id', '=', 's.session_id').andOn(db.raw('UPPER(sc.dept_id) = UPPER(s.dept_id)'));
+        })
+        .whereRaw('LOWER(sc.faculty_id) = ?', [cleanFacultyId.toLowerCase()])
+        .select('s.sem', db.raw('ROUND(COALESCE(SUM(sc.total_score_sum) / NULLIF(SUM(sc.ratings_count), 0), 0), 2) as avg_rating'))
+        .groupBy('s.sem')
+        .orderBy('s.sem', 'asc');
+      if (effectiveDeptId) {
+        trendQuery = trendQuery.andWhereRaw('UPPER(sc.dept_id) = UPPER(?)', [effectiveDeptId]);
+      }
+      applyScorecardFilter(trendQuery, 'sc');
+      trendData = await trendQuery;
+
+      let subjectQuery = db('global_faculty_scorecards as sc')
+        .join('global_course as c', function() {
+          this.on(db.raw('UPPER(TRIM(sc.course_id)) = UPPER(TRIM(c.course_code))'))
+            .andOn(db.raw('UPPER(TRIM(sc.dept_id)) = UPPER(TRIM(c.dept_id))'));
+        })
+        .leftJoin('global_sessions as s', function() {
+          this.on('sc.session_id', '=', 's.session_id').andOn(db.raw('UPPER(sc.dept_id) = UPPER(s.dept_id)'));
+        })
+        .whereRaw('LOWER(sc.faculty_id) = ?', [cleanFacultyId.toLowerCase()])
+        .select('c.course_name', 'c.course_code', db.raw('ROUND(COALESCE(SUM(sc.total_score_sum) / NULLIF(SUM(sc.ratings_count), 0), 0), 2) as avg_rating'))
+        .groupBy('sc.course_id', 'c.course_name', 'c.course_code');
+      if (effectiveDeptId) {
+        subjectQuery = subjectQuery.andWhereRaw('UPPER(sc.dept_id) = UPPER(?)', [effectiveDeptId]);
+      }
+      applyScorecardFilter(subjectQuery, 'sc');
+      subjectData = await subjectQuery;
     }
-    applyScorecardFilter(trendQuery);
-    const trendData = await trendQuery;
 
-    // 4. Question-level breakdown (Composite key join on question_id + dept_id)
+    // 4. Question-level & Section-level breakdown (Composite key join on question_id + dept_id)
     let radarQuery = db('global_student_feedback as sf')
       .join('global_feedback_questions as q', function() {
         this.on('sf.question_id', '=', 'q.question_id').andOn(db.raw('UPPER(sf.dept_id) = UPPER(q.dept_id)'));
@@ -180,9 +287,14 @@ const getFacultyAnalytics = async (req, res) => {
       .leftJoin('global_sessions as s', function() {
         this.on('sf.session_id', '=', 's.session_id').andOn(db.raw('UPPER(sf.dept_id) = UPPER(s.dept_id)'));
       })
-      .whereRaw('LOWER(sf.faculty_id) = ? AND sf.is_genuine = 1', [cleanFacultyId.toLowerCase()])
-      .select('q.question_text as question', db.raw('ROUND(COALESCE(AVG(sf.rating), 0), 2) as avg_rating'))
-      .groupBy('sf.question_id', 'q.question_text');
+      .whereRaw('LOWER(TRIM(sf.faculty_id)) = ? AND COALESCE(sf.is_genuine, 1) = 1', [cleanFacultyId.toLowerCase()])
+      .select(
+        'q.question_text as question',
+        db.raw("COALESCE(NULLIF(TRIM(q.question_heading), ''), 'General Feedback') as section_heading"),
+        db.raw('ROUND(COALESCE(AVG(sf.rating), 0), 2) as avg_rating'),
+        db.raw('COUNT(sf.rating) as count')
+      )
+      .groupBy('sf.question_id', 'q.question_text', 'q.question_heading');
 
     if (hasScopedFilter) {
       radarQuery = radarQuery.andWhere(function() {
@@ -198,26 +310,44 @@ const getFacultyAnalytics = async (req, res) => {
     if (hasCycleFilter) {
       radarQuery = radarQuery.andWhere('sf.cycle_number', cycleNum);
     }
-    const radarData = await radarQuery;
 
-    // 5. Subject-level breakdown (Includes section filterClause)
-    let subjectQuery = db('global_faculty_scorecards as sc')
-      .join('global_course as c', function() {
-        this.on(db.raw('UPPER(TRIM(sc.course_id)) = UPPER(TRIM(c.course_code))'))
-          .andOn(db.raw('UPPER(TRIM(sc.dept_id)) = UPPER(TRIM(c.dept_id))'));
+    let facSectionQuery = db('global_student_feedback as sf')
+      .join('global_feedback_questions as q', function() {
+        this.on('sf.question_id', '=', 'q.question_id').andOn(db.raw('UPPER(sf.dept_id) = UPPER(q.dept_id)'));
       })
       .leftJoin('global_sessions as s', function() {
-        this.on('sc.session_id', '=', 's.session_id').andOn(db.raw('UPPER(sc.dept_id) = UPPER(s.dept_id)'));
+        this.on('sf.session_id', '=', 's.session_id').andOn(db.raw('UPPER(sf.dept_id) = UPPER(s.dept_id)'));
       })
-      .whereRaw('LOWER(sc.faculty_id) = ?', [cleanFacultyId.toLowerCase()])
-      .select('c.course_name', 'c.course_code', db.raw('ROUND(COALESCE(SUM(sc.total_score_sum) / NULLIF(SUM(sc.ratings_count), 0), 0), 2) as avg_rating'))
-      .groupBy('sc.course_id', 'c.course_name', 'c.course_code');
-      
-    if (effectiveDeptId) {
-      subjectQuery = subjectQuery.andWhereRaw('UPPER(sc.dept_id) = UPPER(?)', [effectiveDeptId]);
+      .whereRaw('LOWER(TRIM(sf.faculty_id)) = ? AND COALESCE(sf.is_genuine, 1) = 1', [cleanFacultyId.toLowerCase()])
+      .select(
+        db.raw("COALESCE(NULLIF(TRIM(q.question_heading), ''), 'General Feedback') as section_heading"),
+        db.raw('ROUND(COALESCE(AVG(sf.rating), 0), 2) as avg_rating'),
+        db.raw('COUNT(sf.rating) as total'),
+        db.raw('SUM(CASE WHEN sf.rating = 1 THEN 1 ELSE 0 END) as r1'),
+        db.raw('SUM(CASE WHEN sf.rating = 2 THEN 1 ELSE 0 END) as r2'),
+        db.raw('SUM(CASE WHEN sf.rating = 3 THEN 1 ELSE 0 END) as r3'),
+        db.raw('SUM(CASE WHEN sf.rating = 4 THEN 1 ELSE 0 END) as r4'),
+        db.raw('SUM(CASE WHEN sf.rating = 5 THEN 1 ELSE 0 END) as r5')
+      )
+      .groupBy('q.question_heading')
+      .orderByRaw('MIN(q.question_id) ASC');
+
+    if (hasScopedFilter) {
+      facSectionQuery = facSectionQuery.andWhere(function() {
+        this.whereRaw('UPPER(TRIM(sf.course_id)) = ?', [cleanCourseId])
+          .andWhere('s.sem', cleanSem)
+          .andWhereRaw('UPPER(TRIM(s.section)) = ?', [cleanSection]);
+      });
     }
-    applyScorecardFilter(subjectQuery);
-    const subjectData = await subjectQuery;
+    if (effectiveDeptId) {
+      facSectionQuery = facSectionQuery.andWhereRaw('UPPER(sf.dept_id) = UPPER(?)', [effectiveDeptId]);
+    }
+    if (hasCycleFilter) {
+      facSectionQuery = facSectionQuery.andWhere('sf.cycle_number', cycleNum);
+    }
+
+    const [radarData, facSectionRows] = await Promise.all([radarQuery, facSectionQuery]);
+    const sections = facSectionRows.map(formatSectionStatRow);
 
     // 6. Assigned Subjects & Student Participation (Resilient to section trailing spaces & case)
     let assignQuery = db('global_assign as a')
@@ -272,6 +402,7 @@ const getFacultyAnalytics = async (req, res) => {
       },
       trendData: trendData || [],
       radarData: radarData || [],
+      sections: sections || [],
       subjectData: subjectData || [],
       assignedSubjects: assignedSubjects || [],
       activeSessionsCount: activeSessions?.active_sessions || 0,
@@ -333,7 +464,38 @@ const getFacultyCycleTrends = async (req, res) => {
 
     const effectiveDeptId = (role === 'department' ? session_dept_id : (facultyRecord.dept_id || '')).trim();
 
-    // 1. Cycle Scorecards progression (1 through 4)
+    // 5. Cycle-wise Breakdown (Canonical: global_student_feedback; Fallback: global_faculty_scorecards)
+    let sfCycleQuery = db('global_student_feedback as sf')
+      .leftJoin('global_sessions as s', function() {
+        this.on('sf.session_id', '=', 's.session_id').andOn(db.raw('UPPER(sf.dept_id) = UPPER(s.dept_id)'));
+      })
+      .whereRaw('LOWER(TRIM(sf.faculty_id)) = ? AND COALESCE(sf.is_genuine, 1) = 1', [cleanFacultyId.toLowerCase()]);
+
+    if (effectiveDeptId) {
+      sfCycleQuery = sfCycleQuery.andWhereRaw('UPPER(TRIM(sf.dept_id)) = UPPER(?)', [effectiveDeptId]);
+    }
+    if (hasScopedFilter) {
+      sfCycleQuery = sfCycleQuery.andWhere(function() {
+        this.whereRaw('UPPER(TRIM(sf.course_id)) = ?', [cleanCourseId])
+          .andWhere('s.sem', cleanSem)
+          .andWhereRaw('UPPER(TRIM(s.section)) = ?', [cleanSection]);
+      });
+    }
+
+    const sfCycleRows = await sfCycleQuery
+      .select(
+        'sf.cycle_number',
+        db.raw('ROUND(COALESCE(AVG(sf.rating), 0), 2) as avg_rating'),
+        db.raw('COALESCE(SUM(sf.rating), 0) as total_score_sum'),
+        db.raw('COUNT(sf.rating) as total_feedback'),
+        db.raw('COALESCE(SUM(CASE WHEN sf.rating >= 4.5 THEN 1 ELSE 0 END), 0) as excellent'),
+        db.raw('COALESCE(SUM(CASE WHEN sf.rating >= 3.5 AND sf.rating < 4.5 THEN 1 ELSE 0 END), 0) as good'),
+        db.raw('COALESCE(SUM(CASE WHEN sf.rating >= 2.5 AND sf.rating < 3.5 THEN 1 ELSE 0 END), 0) as average'),
+        db.raw('COALESCE(SUM(CASE WHEN sf.rating < 2.5 THEN 1 ELSE 0 END), 0) as poor')
+      )
+      .groupBy('sf.cycle_number')
+      .orderBy('sf.cycle_number', 'asc');
+
     let scorecardsQuery = db('global_faculty_scorecards as sc')
       .leftJoin('global_sessions as s', function() {
         this.on('sc.session_id', '=', 's.session_id').andOn(db.raw('UPPER(sc.dept_id) = UPPER(s.dept_id)'));
@@ -351,10 +513,11 @@ const getFacultyCycleTrends = async (req, res) => {
       });
     }
 
-    const cycleRows = await scorecardsQuery
+    const scCycleRows = await scorecardsQuery
       .select(
         'sc.cycle_number',
         db.raw('ROUND(COALESCE(SUM(sc.total_score_sum) / NULLIF(SUM(sc.ratings_count), 0), 0), 2) as avg_rating'),
+        db.raw('COALESCE(SUM(sc.total_score_sum), 0) as total_score_sum'),
         db.raw('COALESCE(SUM(sc.ratings_count), 0) as total_feedback'),
         db.raw('COALESCE(SUM(sc.excellent_count), 0) as excellent'),
         db.raw('COALESCE(SUM(sc.good_count), 0) as good'),
@@ -364,13 +527,27 @@ const getFacultyCycleTrends = async (req, res) => {
       .groupBy('sc.cycle_number')
       .orderBy('sc.cycle_number', 'asc');
 
+    const cycleRows = CYCLE_METADATA.map((meta) => {
+      const sfMatch = sfCycleRows.find((r) => Number(r.cycle_number) === meta.cycle && Number(r.total_feedback) > 0);
+      if (sfMatch) return sfMatch;
+      return scCycleRows.find((r) => Number(r.cycle_number) === meta.cycle) || null;
+    }).filter(Boolean);
+
+    // Resolve max configured total_cycles across this faculty's sessions
+    let maxCyclesRow = await db('global_sessions as s')
+      .whereRaw('UPPER(TRIM(s.dept_id)) = UPPER(?)', [effectiveDeptId || ''])
+      .max('s.total_cycles as max_cycles')
+      .first()
+      .catch(() => null);
+    const configuredTotalCycles = parseInt(maxCyclesRow?.max_cycles, 10) || 4;
+
     // 2. Question-level breakdown across all 4 cycles
     let questionQuery = db('global_feedback_questions as q')
       .leftJoin('global_student_feedback as sf', function() {
         this.on('q.question_id', '=', 'sf.question_id')
           .andOn(db.raw('UPPER(q.dept_id) = UPPER(sf.dept_id)'))
-          .andOn(db.raw('LOWER(sf.faculty_id) = ?', [cleanFacultyId.toLowerCase()]))
-          .andOn('sf.is_genuine', '=', 1);
+          .andOn(db.raw('LOWER(TRIM(sf.faculty_id)) = ?', [cleanFacultyId.toLowerCase()]))
+          .andOn(db.raw('COALESCE(sf.is_genuine, 1) = 1'));
       })
       .leftJoin('global_sessions as s', function() {
         this.on('sf.session_id', '=', 's.session_id').andOn(db.raw('UPPER(sf.dept_id) = UPPER(s.dept_id)'));
@@ -406,11 +583,14 @@ const getFacultyCycleTrends = async (req, res) => {
     const cycles = CYCLE_METADATA.map(meta => {
       const found = cycleRows.find(r => Number(r.cycle_number) === meta.cycle);
       const rating = found && parseFloat(found.avg_rating) > 0 ? parseFloat(found.avg_rating) : null;
+      const dynamicName =
+        meta.cycle === configuredTotalCycles ? 'Semester-End Exit' : meta.name;
       return {
         cycle: meta.cycle,
-        name: meta.name,
-        code: meta.code,
+        name: dynamicName,
+        code: meta.cycle === configuredTotalCycles ? 'Exit' : meta.code,
         avg_rating: rating,
+        total_score_sum: found ? parseFloat(found.total_score_sum) || 0 : 0,
         total_feedback: found ? parseInt(found.total_feedback, 10) : 0,
         has_data: rating !== null,
         distribution: {
@@ -456,9 +636,13 @@ const getFacultyCycleTrends = async (req, res) => {
     });
 
     const activeCycles = cycles.filter(c => c.has_data);
-    const overallAvg = activeCycles.length > 0 
-      ? Number((activeCycles.reduce((sum, c) => sum + c.avg_rating, 0) / activeCycles.length).toFixed(2))
-      : 0;
+    const totalScoreAll = activeCycles.reduce((sum, c) => sum + (c.total_score_sum || 0), 0);
+    const totalCountAll = activeCycles.reduce((sum, c) => sum + (c.total_feedback || 0), 0);
+    const overallAvg = totalCountAll > 0
+      ? Number((totalScoreAll / totalCountAll).toFixed(2))
+      : (activeCycles.length > 0
+        ? Number((activeCycles.reduce((sum, c) => sum + c.avg_rating, 0) / activeCycles.length).toFixed(2))
+        : 0);
 
     const netImprovement = activeCycles.length >= 2
       ? Number((activeCycles[activeCycles.length - 1].avg_rating - activeCycles[0].avg_rating).toFixed(2))
@@ -479,6 +663,7 @@ const getFacultyCycleTrends = async (req, res) => {
         name: facultyRecord.name,
         dept_id: effectiveDeptId
       },
+      configuredTotalCycles,
       cycles,
       questions,
       trendline,
@@ -486,7 +671,7 @@ const getFacultyCycleTrends = async (req, res) => {
         overall_avg: overallAvg,
         net_improvement: netImprovement,
         active_cycles_count: activeCycles.length,
-        total_feedback: cycles.reduce((sum, c) => sum + c.total_feedback, 0)
+        total_feedback: totalCountAll
       }
     });
   } catch (err) {
@@ -595,10 +780,282 @@ const getStudentRoster = async (req, res) => {
   }
 };
 
+const getDepartmentExportSummary = async (req, res) => {
+  const { dept_id } = req.params;
+  const { role, dept_id: session_dept_id } = req.session || {};
+  if (!dept_id) {
+    return res.status(400).json({ error: "Department ID is required" });
+  }
+
+  const cleanDeptId = String(dept_id).trim().toUpperCase();
+  if (role === 'department' && (!session_dept_id || session_dept_id.toUpperCase() !== cleanDeptId)) {
+    return res.status(403).json({ error: "Forbidden: Cross-department access strictly prohibited" });
+  }
+
+  try {
+    const [
+      deptRecord,
+      facultyRoster,
+      sfFacultyCycles,
+      scFacultyCycles,
+      assignRows,
+      sfCourseRows,
+      sectionRows,
+      facSectionRows,
+      sessionRows,
+      studentStatsRow
+    ] = await Promise.all([
+      db('department').whereRaw('UPPER(TRIM(dept_id)) = ?', [cleanDeptId]).select('dept_id', 'dept_name').first(),
+      db('global_faculty as f')
+        .whereRaw('UPPER(TRIM(f.dept_id)) = ? AND (f.is_active = 1 OR f.is_active = true)', [cleanDeptId])
+        .select('f.faculty_id', 'f.name', 'f.position as designation', 'f.email'),
+      db('global_student_feedback as sf')
+        .whereRaw('UPPER(TRIM(sf.dept_id)) = ? AND COALESCE(sf.is_genuine, 1) = 1', [cleanDeptId])
+        .select(
+          db.raw('UPPER(TRIM(sf.faculty_id)) as fac_key'),
+          'sf.cycle_number',
+          db.raw('COALESCE(SUM(sf.rating), 0) as score_sum'),
+          db.raw('COUNT(sf.rating) as ratings_count'),
+          db.raw('COALESCE(SUM(CASE WHEN sf.rating >= 4.5 THEN 1 ELSE 0 END), 0) as excellent'),
+          db.raw('COALESCE(SUM(CASE WHEN sf.rating >= 3.5 AND sf.rating < 4.5 THEN 1 ELSE 0 END), 0) as good'),
+          db.raw('COALESCE(SUM(CASE WHEN sf.rating >= 2.5 AND sf.rating < 3.5 THEN 1 ELSE 0 END), 0) as average'),
+          db.raw('COALESCE(SUM(CASE WHEN sf.rating < 2.5 THEN 1 ELSE 0 END), 0) as poor')
+        )
+        .groupByRaw('UPPER(TRIM(sf.faculty_id)), sf.cycle_number'),
+      db('global_faculty_scorecards as sc')
+        .whereRaw('UPPER(TRIM(sc.dept_id)) = ?', [cleanDeptId])
+        .select(
+          db.raw('UPPER(TRIM(sc.faculty_id)) as fac_key'),
+          'sc.cycle_number',
+          db.raw('COALESCE(SUM(sc.total_score_sum), 0) as score_sum'),
+          db.raw('COALESCE(SUM(sc.ratings_count), 0) as ratings_count'),
+          db.raw('COALESCE(SUM(sc.excellent_count), 0) as excellent'),
+          db.raw('COALESCE(SUM(sc.good_count), 0) as good'),
+          db.raw('COALESCE(SUM(sc.average_count), 0) as average'),
+          db.raw('COALESCE(SUM(sc.poor_count), 0) as poor')
+        )
+        .groupByRaw('UPPER(TRIM(sc.faculty_id)), sc.cycle_number'),
+      db('global_assign as a')
+        .join('global_course as c', function () {
+          this.on(db.raw('UPPER(TRIM(a.course_code)) = UPPER(TRIM(c.course_code))'))
+            .andOn(db.raw('UPPER(TRIM(a.dept_id)) = UPPER(TRIM(c.dept_id))'));
+        })
+        .leftJoin('global_faculty as f', function () {
+          this.on(db.raw('UPPER(TRIM(a.faculty_id)) = UPPER(TRIM(f.faculty_id))'))
+            .andOn(db.raw('UPPER(TRIM(a.dept_id)) = UPPER(TRIM(f.dept_id))'));
+        })
+        .whereRaw('UPPER(TRIM(a.dept_id)) = ?', [cleanDeptId])
+        .select('a.faculty_id', 'f.name as faculty_name', 'a.course_code', 'c.course_name', 'a.sem', 'a.section'),
+      db('global_student_feedback as sf')
+        .join('global_sessions as s', function () {
+          this.on('sf.session_id', '=', 's.session_id')
+            .andOn(db.raw('UPPER(TRIM(sf.dept_id)) = UPPER(TRIM(s.dept_id))'));
+        })
+        .whereRaw('UPPER(TRIM(sf.dept_id)) = ? AND COALESCE(sf.is_genuine, 1) = 1', [cleanDeptId])
+        .select(
+          db.raw('UPPER(TRIM(sf.faculty_id)) as fac_key'),
+          db.raw('UPPER(TRIM(sf.course_id)) as course_key'),
+          's.sem',
+          db.raw('UPPER(TRIM(s.section)) as sec_key'),
+          db.raw('ROUND(COALESCE(AVG(sf.rating), 0), 2) as avg_rating'),
+          db.raw('COUNT(sf.rating) as ratings_count')
+        )
+        .groupByRaw('UPPER(TRIM(sf.faculty_id)), UPPER(TRIM(sf.course_id)), s.sem, UPPER(TRIM(s.section))'),
+      db('global_student_feedback as sf')
+        .join('global_feedback_questions as q', function () {
+          this.on('sf.question_id', '=', 'q.question_id')
+            .andOn(db.raw('UPPER(TRIM(sf.dept_id)) = UPPER(TRIM(q.dept_id))'));
+        })
+        .whereRaw('UPPER(TRIM(sf.dept_id)) = ? AND COALESCE(sf.is_genuine, 1) = 1', [cleanDeptId])
+        .select(
+          db.raw("COALESCE(NULLIF(TRIM(q.question_heading), ''), 'General Feedback') as section_heading"),
+          db.raw('ROUND(COALESCE(AVG(sf.rating), 0), 2) as avg_rating'),
+          db.raw('COUNT(sf.rating) as total'),
+          db.raw('SUM(CASE WHEN sf.rating = 1 THEN 1 ELSE 0 END) as r1'),
+          db.raw('SUM(CASE WHEN sf.rating = 2 THEN 1 ELSE 0 END) as r2'),
+          db.raw('SUM(CASE WHEN sf.rating = 3 THEN 1 ELSE 0 END) as r3'),
+          db.raw('SUM(CASE WHEN sf.rating = 4 THEN 1 ELSE 0 END) as r4'),
+          db.raw('SUM(CASE WHEN sf.rating = 5 THEN 1 ELSE 0 END) as r5')
+        )
+        .groupBy('q.question_heading')
+        .orderByRaw('MIN(q.question_id) ASC'),
+      db('global_student_feedback as sf')
+        .join('global_feedback_questions as q', function () {
+          this.on('sf.question_id', '=', 'q.question_id')
+            .andOn(db.raw('UPPER(TRIM(sf.dept_id)) = UPPER(TRIM(q.dept_id))'));
+        })
+        .whereRaw('UPPER(TRIM(sf.dept_id)) = ? AND COALESCE(sf.is_genuine, 1) = 1', [cleanDeptId])
+        .select(
+          db.raw('UPPER(TRIM(sf.faculty_id)) as fac_key'),
+          db.raw("COALESCE(NULLIF(TRIM(q.question_heading), ''), 'General Feedback') as section_heading"),
+          db.raw('ROUND(COALESCE(AVG(sf.rating), 0), 2) as avg_rating'),
+          db.raw('COUNT(sf.rating) as total'),
+          db.raw('SUM(CASE WHEN sf.rating = 1 THEN 1 ELSE 0 END) as r1'),
+          db.raw('SUM(CASE WHEN sf.rating = 2 THEN 1 ELSE 0 END) as r2'),
+          db.raw('SUM(CASE WHEN sf.rating = 3 THEN 1 ELSE 0 END) as r3'),
+          db.raw('SUM(CASE WHEN sf.rating = 4 THEN 1 ELSE 0 END) as r4'),
+          db.raw('SUM(CASE WHEN sf.rating = 5 THEN 1 ELSE 0 END) as r5')
+        )
+        .groupByRaw('UPPER(TRIM(sf.faculty_id)), q.question_heading')
+        .orderByRaw('MIN(q.question_id) ASC'),
+      db('global_sessions')
+        .whereRaw('UPPER(TRIM(dept_id)) = ?', [cleanDeptId])
+        .select('status', 'total_cycles'),
+      db('global_students')
+        .whereRaw('UPPER(TRIM(dept_id)) = ?', [cleanDeptId])
+        .select(
+          db.raw('COUNT(*) as total_students'),
+          db.raw("SUM(CASE WHEN feedback_given = 'done' THEN 1 ELSE 0 END) as completed_students")
+        )
+        .first()
+    ]);
+
+    const cycleStatsSource = sfFacultyCycles.length > 0 ? sfFacultyCycles : scFacultyCycles;
+    const facCycleMap = new Map();
+    const deptTiers = { excellent: 0, good: 0, average: 0, poor: 0 };
+    let deptScoreSum = 0;
+    let deptRatingsCount = 0;
+
+    for (const row of cycleStatsSource) {
+      const key = row.fac_key;
+      if (!facCycleMap.has(key)) {
+        facCycleMap.set(key, { cycles: {}, scoreSum: 0, ratingsCount: 0, excellent: 0, good: 0, average: 0, poor: 0 });
+      }
+      const entry = facCycleMap.get(key);
+      const cNum = parseInt(row.cycle_number, 10) || 1;
+      const sum = parseFloat(row.score_sum) || 0;
+      const cnt = parseInt(row.ratings_count, 10) || 0;
+      const avg = cnt > 0 ? Number((sum / cnt).toFixed(2)) : null;
+
+      entry.cycles[cNum] = avg;
+      entry.scoreSum += sum;
+      entry.ratingsCount += cnt;
+      entry.excellent += parseInt(row.excellent, 10) || 0;
+      entry.good += parseInt(row.good, 10) || 0;
+      entry.average += parseInt(row.average, 10) || 0;
+      entry.poor += parseInt(row.poor, 10) || 0;
+
+      deptScoreSum += sum;
+      deptRatingsCount += cnt;
+      deptTiers.excellent += parseInt(row.excellent, 10) || 0;
+      deptTiers.good += parseInt(row.good, 10) || 0;
+      deptTiers.average += parseInt(row.average, 10) || 0;
+      deptTiers.poor += parseInt(row.poor, 10) || 0;
+    }
+
+    // Count assigned subjects per faculty
+    const subjectCountMap = new Map();
+    const courseStatMap = new Map();
+    for (const cs of sfCourseRows) {
+      courseStatMap.set(`${cs.fac_key}::${cs.course_key}::${cs.sem}::${cs.sec_key}`, cs);
+    }
+
+    const courseAllocations = assignRows.map((a) => {
+      const fKey = String(a.faculty_id || '').trim().toUpperCase();
+      subjectCountMap.set(fKey, (subjectCountMap.get(fKey) || 0) + 1);
+      const stat = courseStatMap.get(`${fKey}::${String(a.course_code || '').trim().toUpperCase()}::${a.sem}::${String(a.section || '').trim().toUpperCase()}`);
+      const cnt = stat ? parseInt(stat.ratings_count, 10) || 0 : 0;
+      return {
+        faculty_id: a.faculty_id,
+        faculty_name: a.faculty_name || a.faculty_id,
+        course_code: a.course_code,
+        course_name: a.course_name,
+        sem: a.sem,
+        section: a.section,
+        avg_rating: cnt > 0 ? Number(parseFloat(stat.avg_rating).toFixed(2)) : null,
+        ratings_count: cnt
+      };
+    });
+
+    const facSectionMap = new Map();
+    for (const fsr of facSectionRows) {
+      if (!facSectionMap.has(fsr.fac_key)) facSectionMap.set(fsr.fac_key, []);
+      facSectionMap.get(fsr.fac_key).push(formatSectionStatRow(fsr));
+    }
+
+    const facultySummary = facultyRoster
+      .map((f) => {
+        const key = String(f.faculty_id || '').trim().toUpperCase();
+        const stats = facCycleMap.get(key);
+        const overallAvg = stats && stats.ratingsCount > 0 ? Number((stats.scoreSum / stats.ratingsCount).toFixed(2)) : null;
+        const activeCycleNums = stats ? Object.keys(stats.cycles).map(Number).filter((c) => stats.cycles[c] !== null).sort((a, b) => a - b) : [];
+        const netDelta =
+          activeCycleNums.length >= 2
+            ? Number((stats.cycles[activeCycleNums[activeCycleNums.length - 1]] - stats.cycles[activeCycleNums[0]]).toFixed(2))
+            : null;
+
+        return {
+          faculty_id: f.faculty_id,
+          name: f.name,
+          designation: f.designation || 'Faculty',
+          email: f.email || '—',
+          subjects_count: subjectCountMap.get(key) || 0,
+          avg_rating: overallAvg,
+          total_feedback: stats?.ratingsCount || 0,
+          c1: stats?.cycles[1] ?? null,
+          c2: stats?.cycles[2] ?? null,
+          c3: stats?.cycles[3] ?? null,
+          c4: stats?.cycles[4] ?? null,
+          net_delta: netDelta,
+          sections: facSectionMap.get(key) || [],
+          distribution: {
+            excellent: stats?.excellent || 0,
+            good: stats?.good || 0,
+            average: stats?.average || 0,
+            poor: stats?.poor || 0
+          }
+        };
+      })
+      .sort((a, b) => {
+        if (a.avg_rating === null) return 1;
+        if (b.avg_rating === null) return -1;
+        return b.avg_rating - a.avg_rating;
+      });
+
+    const sectionSummary = sectionRows.map((s) => ({
+      ...formatSectionStatRow(s),
+      avg_rating: parseFloat(s.avg_rating || 0)
+    }));
+
+    const totalStudents = parseInt(studentStatsRow?.total_students, 10) || 0;
+    const completedStudents = parseInt(studentStatsRow?.completed_students, 10) || 0;
+    const turnoutPct = totalStudents > 0 ? Number(((completedStudents / totalStudents) * 100).toFixed(1)) : 0;
+    const activeSessions = sessionRows.filter((s) => s.status === 'active').length;
+    const endedSessions = sessionRows.filter((s) => s.status === 'ended').length;
+    const maxCycles = sessionRows.reduce((m, s) => Math.max(m, parseInt(s.total_cycles, 10) || 4), 2) || 4;
+
+    res.json({
+      department: {
+        dept_id: cleanDeptId,
+        dept_name: deptRecord?.dept_name || cleanDeptId,
+        avg_rating: deptRatingsCount > 0 ? Number((deptScoreSum / deptRatingsCount).toFixed(2)).toFixed(2) : "0.00",
+        total_ratings: deptRatingsCount,
+        total_students: totalStudents,
+        completed_students: completedStudents,
+        turnout_percentage: turnoutPct,
+        evaluated_faculty_count: facultySummary.filter((f) => f.avg_rating !== null).length,
+        total_faculty_count: facultySummary.length,
+        active_sessions: activeSessions,
+        ended_sessions: endedSessions,
+        total_sessions: sessionRows.length,
+        max_cycles: maxCycles
+      },
+      tierDistribution: deptTiers,
+      facultySummary,
+      courseAllocations,
+      sectionSummary
+    });
+  } catch (err) {
+    console.error("Department Export Summary Error:", err);
+    res.status(500).json({ error: "Failed to build department export summary" });
+  }
+};
+
 module.exports = {
   getDepartmentAnalytics,
   getFacultyAnalytics,
   getFacultyCycleTrends,
   getTopFaculties,
-  getStudentRoster
+  getStudentRoster,
+  getDepartmentExportSummary
 };

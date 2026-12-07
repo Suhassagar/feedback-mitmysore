@@ -31,7 +31,7 @@ const getPerformanceCategory = (rating) => {
 };
 
 // Enhanced Header for MIT Mysore Official Documents
-const addCollegeHeader = async (doc, titleText, subtitleText) => {
+export const addCollegeHeader = async (doc, titleText, subtitleText) => {
   const pageWidth = doc.internal.pageSize.getWidth();
 
   // Top Accent Stripe (Deep Navy + Gold)
@@ -92,7 +92,10 @@ const addCollegeHeader = async (doc, titleText, subtitleText) => {
 };
 
 // Add standard footer with page numbers
-const addFooters = (doc) => {
+export const addFooters = (
+  doc,
+  footerLeftText = "MITM ABHIPRAYA • Maharaja Institute of Technology Mysore • Official Academic Feedback Audit Record"
+) => {
   const totalPages = doc.internal.getNumberOfPages();
   const pageWidth = doc.internal.pageSize.getWidth();
   const pageHeight = doc.internal.pageSize.getHeight();
@@ -111,7 +114,7 @@ const addFooters = (doc) => {
     doc.setLineWidth(0.3);
     doc.line(14, pageHeight - 12, pageWidth - 14, pageHeight - 12);
 
-    doc.text("MITM ABHIPRAYA • Maharaja Institute of Technology Mysore • Official Academic Feedback Audit Record", 14, pageHeight - 7);
+    doc.text(footerLeftText, 14, pageHeight - 7);
     doc.text(`Generated on: ${timestamp}  |  Page ${i} of ${totalPages}`, pageWidth - 14, pageHeight - 7, { align: "right" });
   }
 };
@@ -126,13 +129,22 @@ export const generateDepartmentConsolidatedPdf = async ({
   dept_id,
   analytics = {},
   faculties = [],
+  exportSummary = null,
+  includeGraphs = true,
   academicYear = "2025–2026"
 }) => {
   const doc = new jsPDF({ orientation: "portrait", unit: "mm", format: "a4" });
+  const pageWidth = doc.internal.pageSize.getWidth();
+  const pageHeight = doc.internal.pageSize.getHeight();
+  const marginX = 14;
+  const contentWidth = pageWidth - marginX * 2;
   const startY = await addCollegeHeader(
     doc,
     "CONSOLIDATED ACADEMIC EVALUATION REPORT"
   );
+
+  const deptOverall = exportSummary?.department?.avg_rating ?? analytics.avgRating ?? "0.00";
+  const deptSections = Array.isArray(exportSummary?.sectionSummary) ? exportSummary.sectionSummary : [];
 
   // 1. Department Summary Cards Box (Cleaned: No Faculty or Student counts)
   autoTable(doc, {
@@ -145,8 +157,8 @@ export const generateDepartmentConsolidatedPdf = async ({
     ]],
     body: [[
       `Dept. of ${deptName || dept_id}`,
-      `${analytics.avgRating || "0.00"} / 5.00`,
-      getPerformanceCategory(analytics.avgRating),
+      `${deptOverall} / 5.00`,
+      getPerformanceCategory(deptOverall),
       academicYear
     ]],
     theme: "plain",
@@ -172,7 +184,7 @@ export const generateDepartmentConsolidatedPdf = async ({
     tableLineWidth: 0.3,
     didParseCell: (data) => {
       if (data.section === "body" && (data.column.index === 1 || data.column.index === 2)) {
-        const num = parseFloat(analytics.avgRating);
+        const num = parseFloat(deptOverall);
         if (!isNaN(num) && num <= 3.0) {
           data.cell.styles.textColor = [220, 38, 38]; // Bold Red for < 3.0
           data.cell.styles.fontStyle = "bold";
@@ -181,8 +193,32 @@ export const generateDepartmentConsolidatedPdf = async ({
     }
   });
 
+  let nextAfterDeptSectionY = doc.lastAutoTable.finalY + 6;
+  if (deptSections.length > 0) {
+    nextAfterDeptSectionY = appendSectionSummaryAndGraphPdf(doc, {
+      entityTitle: `Department Section-by-Section Criteria Averages (Dept. of ${deptName || dept_id})`,
+      sections: deptSections.map((s) => ({
+        heading: s.heading || s.section_heading,
+        avg_rating: Number(s.avg_rating || 0).toFixed(2),
+        score_percentage: s.score_percentage || ((Number(s.avg_rating || 0) / 5) * 100).toFixed(1),
+        performance_category: s.performance_category || getPerformanceCategory(s.avg_rating),
+        rating_distribution: s.rating_distribution
+      })),
+      overallRating: deptOverall,
+      marginX,
+      startY: nextAfterDeptSectionY,
+      contentWidth,
+      pageHeight,
+      includeGraphs
+    });
+  }
+
   // Section Heading
-  const tableStartY = doc.lastAutoTable.finalY + 6;
+  let tableStartY = nextAfterDeptSectionY;
+  if (tableStartY > pageHeight - 36) {
+    doc.addPage();
+    tableStartY = 18;
+  }
   doc.setFont("helvetica", "bold");
   doc.setFontSize(10.5);
   doc.setTextColor(15, 23, 42);
@@ -245,12 +281,11 @@ export const generateDepartmentConsolidatedPdf = async ({
 
   // 3. Institutional Sign-off Block
   let finalY = doc.lastAutoTable.finalY + 18;
-  if (finalY > doc.internal.pageSize.getHeight() - 40) {
+  if (finalY > pageHeight - 40) {
     doc.addPage();
     finalY = 30;
   }
 
-  const pageWidth = doc.internal.pageSize.getWidth();
   doc.setFont("helvetica", "normal");
   doc.setFontSize(8.5);
   doc.setTextColor(71, 85, 105);
@@ -288,10 +323,16 @@ export const generateFacultyAppraisalPdf = async ({
   facultyProfile = {},
   analytics = {},
   deptName = "Computer Science & Engineering",
+  includeGraphs = true,
   academicYear = "2025–2026"
 }) => {
   const doc = new jsPDF({ orientation: "portrait", unit: "mm", format: "a4" });
+  const pageWidth = doc.internal.pageSize.getWidth();
+  const pageHeight = doc.internal.pageSize.getHeight();
+  const marginX = 14;
+  const contentWidth = pageWidth - marginX * 2;
   const facultyName = facultyProfile.name || "Faculty Member";
+  const facSections = Array.isArray(analytics.sections) ? analytics.sections : [];
 
   const startY = await addCollegeHeader(
     doc,
@@ -330,8 +371,27 @@ export const generateFacultyAppraisalPdf = async ({
     }
   });
 
+  // 1b. Section-by-Section Criteria Averages + Overall Average + Horizontal 1-5 Bar Graph Directly Below
+  let afterSectionBlockY = doc.lastAutoTable.finalY + 6;
+  if (facSections.length > 0) {
+    afterSectionBlockY = appendSectionSummaryAndGraphPdf(doc, {
+      entityTitle: `Section-by-Section Criteria Averages — ${facultyName}`,
+      sections: facSections,
+      overallRating,
+      marginX,
+      startY: afterSectionBlockY,
+      contentWidth,
+      pageHeight,
+      includeGraphs
+    });
+  }
+
   // 2. Course-wise Performance Breakdown
-  const subjectStartY = doc.lastAutoTable.finalY + 6;
+  let subjectStartY = afterSectionBlockY;
+  if (subjectStartY > pageHeight - 36) {
+    doc.addPage();
+    subjectStartY = 18;
+  }
   doc.setFont("helvetica", "bold");
   doc.setFontSize(10);
   doc.setTextColor(15, 23, 42);
@@ -440,12 +500,11 @@ export const generateFacultyAppraisalPdf = async ({
 
   // 4. Tripartite Formal Signature Blocks
   let finalY = doc.lastAutoTable.finalY + 18;
-  if (finalY > doc.internal.pageSize.getHeight() - 35) {
+  if (finalY > pageHeight - 35) {
     doc.addPage();
     finalY = 30;
   }
 
-  const pageWidth = doc.internal.pageSize.getWidth();
   doc.setFont("helvetica", "normal");
   doc.setFontSize(8);
   doc.setTextColor(71, 85, 105);
@@ -495,7 +554,8 @@ export const generateSessionConsolidatedPdf = async ({
   faculties = [],
   questionBreakdown = [],
   academicYear = "2025–2026",
-  cycleInfo = null
+  cycleInfo = null,
+  includeGraphs = true
 }) => {
   const doc = new jsPDF({ orientation: "portrait", unit: "mm", format: "a4" });
   const pageWidth = doc.internal.pageSize.getWidth();
@@ -683,20 +743,23 @@ export const generateSessionConsolidatedPdf = async ({
 
     // Section-by-Section Criteria Sub-Table directly beneath the banner
     const sectionRows = sections.length > 0
-      ? sections.map((sec, sIdx) => {
-          const sRating = sec.avg_rating || "0.00";
-          const sNum = parseFloat(sRating);
-          const sPct = sec.score_percentage || ((sNum / 5) * 100).toFixed(1);
-          const sGrade = sec.performance_category || getPerformanceCategory(sRating);
-          const qRangeLabel = sec.question_range ? ` (${sec.question_range})` : "";
-          const headingLabel = `Section ${sIdx + 1}: ${sec.heading || "Criteria"}${qRangeLabel}`;
-          return [
-            headingLabel,
-            `${sRating} / 5.00`,
-            `${sPct}%`,
-            sGrade
-          ];
-        })
+      ? [
+          ...sections.map((sec, sIdx) => {
+            const sRating = sec.avg_rating || "0.00";
+            const sNum = parseFloat(sRating);
+            const sPct = sec.score_percentage || ((sNum / 5) * 100).toFixed(1);
+            const sGrade = sec.performance_category || getPerformanceCategory(sRating);
+            const qRangeLabel = sec.question_range ? ` (${sec.question_range})` : "";
+            const headingLabel = `Section ${sIdx + 1}: ${sec.heading || "Criteria"}${qRangeLabel}`;
+            return [
+              headingLabel,
+              `${sRating} / 5.00`,
+              `${sPct}%`,
+              sGrade
+            ];
+          }),
+          ["OVERALL AVERAGE (ALL SECTIONS)", `${overallScoreStr} / 5.00`, `${pct}%`, grade]
+        ]
       : [["No section evaluation scores recorded yet", "0.00 / 5.00", "0.0%", "N/A"]];
 
     autoTable(doc, {
@@ -743,10 +806,28 @@ export const generateSessionConsolidatedPdf = async ({
             else if (valNum < 3.0) data.cell.styles.textColor = [185, 28, 28];   // Red
           }
         }
+        if (data.section === "body" && sections.length > 0 && data.row.index === sectionRows.length - 1) {
+          data.cell.styles.fillColor = [254, 243, 199];
+          data.cell.styles.textColor = [15, 23, 42];
+          data.cell.styles.fontStyle = "bold";
+        }
       }
     });
 
     currentY = doc.lastAutoTable.finalY + 5.5;
+
+    // Horizontal 1–5 Rating Distribution Graph per Section (pure vector graphics)
+    const hasHistogramData = sections.some((s) => (s.rating_distribution?.total || 0) > 0);
+    if (includeGraphs && hasHistogramData) {
+      currentY = drawFacultySectionRatingGraph(doc, {
+        facultyName: nameLabel,
+        sections,
+        marginX,
+        startY: currentY,
+        contentWidth,
+        pageHeight
+      });
+    }
   });
 
   // 3. Session Cohort Consolidated Benchmark Strip
@@ -812,6 +893,319 @@ export const generateSessionConsolidatedPdf = async ({
   const filename = `MITM_Session_${safeSessionId}${cycleTag}_Report.pdf`;
   doc.save(filename);
 };
+
+// Rating 1–5 Series Colors (aligned to standard grouped feedback histogram palette)
+const RATING_SCALE_SERIES = [
+  { rating: 1, label: '1', rgb: [51, 102, 204] },  // Royal Blue
+  { rating: 2, label: '2', rgb: [220, 57, 18] },   // Red
+  { rating: 3, label: '3', rgb: [255, 153, 0] },   // Amber / Orange
+  { rating: 4, label: '4', rgb: [16, 150, 24] },   // Green
+  { rating: 5, label: '5', rgb: [153, 0, 153] }    // Purple
+];
+
+function computeNiceAxisMax(rawMax) {
+  if (rawMax <= 4) return 4;
+  const rawStep = Math.ceil(rawMax / 4);
+  const magnitude = Math.pow(10, Math.floor(Math.log10(rawStep)));
+  const norm = rawStep / magnitude;
+  let niceNorm = 1;
+  if (norm > 5) niceNorm = 10;
+  else if (norm > 2) niceNorm = 5;
+  else if (norm > 1) niceNorm = 2;
+  return niceNorm * magnitude * 4;
+}
+
+function drawGraphBoxHeader(doc, { title, x, y, width }) {
+  const headerH = 6.5;
+  doc.setFillColor(241, 245, 249);
+  doc.setDrawColor(203, 213, 225);
+  doc.setLineWidth(0.25);
+  doc.rect(x, y, width, headerH, 'FD');
+
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(7.1);
+  doc.setTextColor(15, 23, 42);
+  doc.text(title, x + 3, y + 4.3);
+
+  // Right-aligned 1..5 Color Legend
+  let legX = x + width - 56;
+  doc.setFontSize(6.6);
+  doc.setTextColor(71, 85, 105);
+  doc.text('Scale:', legX - 10, y + 4.3);
+  RATING_SCALE_SERIES.forEach((item) => {
+    doc.setFillColor(item.rgb[0], item.rgb[1], item.rgb[2]);
+    doc.rect(legX, y + 2, 2.6, 2.6, 'F');
+    doc.setFont('helvetica', 'bold');
+    doc.setTextColor(30, 41, 59);
+    doc.text(item.label, legX + 3.4, y + 4.3);
+    legX += 10.6;
+  });
+
+  return y + headerH;
+}
+
+/**
+ * Draws a crisp horizontal 1–5 grouped bar histogram across all sections for one faculty.
+ */
+function drawFacultySectionRatingGraph(doc, { facultyName, sections, marginX, startY, contentWidth, pageHeight }) {
+  const sectionsWithData = sections.filter((s) => (s.rating_distribution?.total || 0) > 0);
+  if (sectionsWithData.length === 0) return startY;
+
+  let rawMax = 0;
+  sectionsWithData.forEach((sec) => {
+    const dist = sec.rating_distribution || {};
+    RATING_SCALE_SERIES.forEach((s) => {
+      rawMax = Math.max(rawMax, dist[s.rating] || 0);
+    });
+  });
+
+  const axisMax = computeNiceAxisMax(rawMax);
+  const labelWidth = 48;
+  const rightCountMargin = 10;
+  const plotX = marginX + labelWidth + 4;
+  const plotWidth = contentWidth - labelWidth - rightCountMargin - 6;
+  const clusterH = 12.6;
+  const barH = 1.75;
+  const barGap = 0.42;
+
+  let y = startY;
+  const minInitialSpace = 6.5 + clusterH + 6;
+  if (y + minInitialSpace > pageHeight - 16) {
+    doc.addPage();
+    y = 16;
+  }
+
+  let boxTopY = y;
+  y = drawGraphBoxHeader(doc, {
+    title: 'SECTION RATING DISTRIBUTION (1–5 RESPONSE COUNTS)',
+    x: marginX,
+    y,
+    width: contentWidth
+  });
+
+  const drawVerticalGridAndBorder = (segmentTopY, segmentBottomY) => {
+    doc.setDrawColor(226, 232, 240);
+    doc.setLineWidth(0.2);
+    for (let t = 0; t <= 4; t++) {
+      const gx = plotX + (t / 4) * plotWidth;
+      doc.line(gx, segmentTopY, gx, segmentBottomY);
+    }
+    doc.setDrawColor(203, 213, 225);
+    doc.setLineWidth(0.25);
+    doc.rect(marginX, segmentTopY, contentWidth, segmentBottomY - segmentTopY, 'S');
+  };
+
+  let segmentStartY = y;
+
+  sectionsWithData.forEach((sec, idx) => {
+    if (y + clusterH + 6 > pageHeight - 16) {
+      drawVerticalGridAndBorder(segmentStartY, y);
+      doc.addPage();
+      y = 16;
+      boxTopY = y;
+      y = drawGraphBoxHeader(doc, {
+        title: `${facultyName} — RATING DISTRIBUTION (CONT.)`,
+        x: marginX,
+        y,
+        width: contentWidth
+      });
+      segmentStartY = y;
+    }
+
+    // Subtle horizontal separator between sections
+    if (y > segmentStartY) {
+      doc.setDrawColor(241, 245, 249);
+      doc.setLineWidth(0.25);
+      doc.line(marginX, y, marginX + contentWidth, y);
+    }
+
+    // Left Section Label + Inline Section Mean Score
+    const secLabel = `${idx + 1}. ${sec.heading || sec.section_heading || 'Section'}`;
+    const qRange = sec.question_range ? ` (${sec.question_range})` : '';
+    const secMeanStr = sec.avg_rating && Number(sec.avg_rating) > 0
+      ? `Mean: ${Number(sec.avg_rating).toFixed(2)} / 5.00`
+      : '';
+    const wrappedLabel = doc.splitTextToSize(`${secLabel}${qRange}`, labelWidth - 2).slice(0, 2);
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(6.8);
+    doc.setTextColor(15, 23, 42);
+    doc.text(wrappedLabel, marginX + 3, y + 4.3);
+    if (secMeanStr) {
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(6.2);
+      doc.setTextColor(30, 58, 138);
+      doc.text(secMeanStr, marginX + 3, y + (wrappedLabel.length > 1 ? 10.6 : 8.6));
+    }
+
+    // Horizontal Bars (1 -> 5 top to bottom)
+    const dist = sec.rating_distribution || {};
+    let barY = y + 1.1;
+    RATING_SCALE_SERIES.forEach((series) => {
+      const count = dist[series.rating] || 0;
+      const barW = axisMax > 0 ? (count / axisMax) * plotWidth : 0;
+
+      // Subtle track line
+      doc.setFillColor(248, 250, 252);
+      doc.rect(plotX, barY, plotWidth, barH, 'F');
+
+      // Rating tick label (1..5) right beside bar start
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(5.8);
+      doc.setTextColor(100, 116, 139);
+      doc.text(series.label, plotX - 3.2, barY + 1.5);
+
+      if (count > 0) {
+        doc.setFillColor(series.rgb[0], series.rgb[1], series.rgb[2]);
+        doc.rect(plotX, barY, Math.max(barW, 0.8), barH, 'F');
+        doc.setFont('helvetica', 'bold');
+        doc.setFontSize(6);
+        doc.setTextColor(30, 41, 59);
+        doc.text(String(count), plotX + Math.max(barW, 0.8) + 1.2, barY + 1.55);
+      } else {
+        doc.setFont('helvetica', 'normal');
+        doc.setFontSize(5.5);
+        doc.setTextColor(148, 163, 184);
+        doc.text('0', plotX + 1.2, barY + 1.5);
+      }
+
+      barY += barH + barGap;
+    });
+
+    y += clusterH;
+  });
+
+  drawVerticalGridAndBorder(segmentStartY, y);
+
+  // Bottom Axis Tick Strip
+  doc.setFillColor(248, 250, 252);
+  doc.setDrawColor(203, 213, 225);
+  doc.setLineWidth(0.25);
+  doc.rect(marginX, y, contentWidth, 4.6, 'FD');
+
+  doc.setFont('helvetica', 'normal');
+  doc.setFontSize(6.3);
+  doc.setTextColor(100, 116, 139);
+  doc.text('Responses / Count', marginX + 3, y + 3.2);
+  for (let t = 0; t <= 4; t++) {
+    const val = Math.round((t / 4) * axisMax);
+    const gx = plotX + (t / 4) * plotWidth;
+    const align = t === 0 ? 'left' : t === 4 ? 'right' : 'center';
+    doc.text(String(val), gx, y + 3.2, { align });
+  }
+
+  void boxTopY;
+  return y + 9;
+}
+
+/**
+ * Shared PDF-Parity Helper for Department & Individual Faculty PDFs:
+ * Renders Section Averages Table + Highlighted OVERALL AVERAGE Summary Row + Horizontal 1-5 Bar Graph directly below.
+ */
+function appendSectionSummaryAndGraphPdf(
+  doc,
+  {
+    entityTitle,
+    sections = [],
+    overallRating = "0.00",
+    marginX = 14,
+    startY = 50,
+    contentWidth = 182,
+    pageHeight = 297,
+    includeGraphs = true
+  }
+) {
+  let y = startY;
+  if (y + 38 > pageHeight - 20) {
+    doc.addPage();
+    y = 18;
+  }
+
+  doc.setFont("helvetica", "bold");
+  doc.setFontSize(10);
+  doc.setTextColor(15, 23, 42);
+  doc.text(entityTitle, marginX, y);
+
+  const overallNum = parseFloat(overallRating || 0);
+  const overallStr = !isNaN(overallNum) ? overallNum.toFixed(2) : "0.00";
+  const overallPct = !isNaN(overallNum) ? ((overallNum / 5) * 100).toFixed(1) : "0.0";
+  const totalResp = sections.reduce((sum, s) => sum + (s.rating_distribution?.total || 0), 0);
+
+  const rows = sections.map((sec, sIdx) => {
+    const sRating = Number(sec.avg_rating || 0).toFixed(2);
+    const sPct = sec.score_percentage || ((Number(sRating) / 5) * 100).toFixed(1);
+    const sGrade = sec.performance_category || getPerformanceCategory(sRating);
+    const sResp = sec.rating_distribution?.total || 0;
+    return [
+      `Section ${sIdx + 1}: ${sec.heading || sec.section_heading || "Criteria"}`,
+      String(sResp),
+      `${sRating} / 5.00`,
+      `${sPct}%`,
+      sGrade
+    ];
+  });
+
+  rows.push([
+    "OVERALL AVERAGE (ALL SECTIONS)",
+    String(totalResp),
+    `${overallStr} / 5.00`,
+    `${overallPct}%`,
+    getPerformanceCategory(overallStr)
+  ]);
+
+  autoTable(doc, {
+    startY: y + 2.5,
+    head: [["Accreditation Criteria / Section", "Responses", "Section Avg", "Score %", "Benchmark Grade"]],
+    body: rows,
+    theme: "striped",
+    margin: { left: marginX, right: marginX },
+    headStyles: {
+      fillColor: [30, 58, 138],
+      textColor: [255, 255, 255],
+      fontStyle: "bold",
+      fontSize: 7.5,
+      cellPadding: 2.2
+    },
+    styles: {
+      fontSize: 7.8,
+      cellPadding: 2.1,
+      font: "helvetica",
+      textColor: [30, 41, 59],
+      valign: "middle"
+    },
+    columnStyles: {
+      0: { cellWidth: 82, fontStyle: "bold" },
+      1: { cellWidth: 20, halign: "center" },
+      2: { cellWidth: 26, halign: "center", fontStyle: "bold", textColor: [30, 58, 138] },
+      3: { cellWidth: 20, halign: "center", fontStyle: "bold" },
+      4: { cellWidth: 34, halign: "center", fontStyle: "bold" }
+    },
+    didParseCell: (data) => {
+      if (data.section === "head" && data.column.index >= 1) {
+        data.cell.styles.halign = "center";
+      }
+      if (data.section === "body" && data.row.index === rows.length - 1) {
+        data.cell.styles.fillColor = [254, 243, 199]; // Highlighted Amber Summary Row
+        data.cell.styles.textColor = [15, 23, 42];
+        data.cell.styles.fontStyle = "bold";
+      }
+    }
+  });
+
+  let nextY = doc.lastAutoTable.finalY + 5;
+  const hasHistogramData = sections.some((s) => (s.rating_distribution?.total || 0) > 0);
+  if (includeGraphs && hasHistogramData) {
+    nextY = drawFacultySectionRatingGraph(doc, {
+      facultyName: entityTitle,
+      sections,
+      marginX,
+      startY: nextY,
+      contentWidth,
+      pageHeight
+    });
+  }
+
+  return nextY;
+}
 
 /**
  * OPTION 4: STUDENT PARTICIPATION & DEFAULTER TRACKING PDF

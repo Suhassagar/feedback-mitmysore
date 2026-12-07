@@ -1,7 +1,8 @@
 import { CheckCircle2, AlertCircle } from "lucide-react";
 
-export default function FacultyAnalyticsChart({ expandedGraphId, setExpandedGraphId, graphData = [] }) {
+export default function FacultyAnalyticsChart({ expandedGraphId, setExpandedGraphId, graphData = [], selectedCycle = "all" }) {
   if (!expandedGraphId) return null;
+  const cycleLabel = selectedCycle && selectedCycle !== "all" ? `Cycle ${selectedCycle}` : "All Cycles";
 
   const totalScore = graphData.reduce((acc, curr) => acc + (parseFloat(curr.rating) || 0), 0);
   const overallAvg = graphData.length > 0 ? (totalScore / graphData.length).toFixed(2) : "0.00";
@@ -190,7 +191,7 @@ export default function FacultyAnalyticsChart({ expandedGraphId, setExpandedGrap
                 borderRadius: "4px",
                 letterSpacing: "0.02em"
               }}>
-                SUBJECT: {expandedGraphId}
+                SUBJECT: {expandedGraphId} • {cycleLabel}
               </span>
             </div>
           </div>

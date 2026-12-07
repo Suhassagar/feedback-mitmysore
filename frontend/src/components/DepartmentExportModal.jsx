@@ -20,6 +20,7 @@ export default function DepartmentExportModal({
   const [selectedFacultyId, setSelectedFacultyId] = useState(faculties[0]?.faculty_id || "");
   const [facultyLoading, setFacultyLoading] = useState(false);
   const [downloadingType, setDownloadingType] = useState(null); // 'dept-pdf', 'dept-excel', 'fac-pdf', 'fac-excel'
+  const [includeCharts, setIncludeCharts] = useState(true);
 
   if (!isOpen) return null;
 
@@ -30,20 +31,30 @@ export default function DepartmentExportModal({
   const handleExportDept = async (format) => {
     try {
       setDownloadingType(`dept-${format}`);
+      const summaryRes = await apiClient
+        .get(`/department/analytics/${encodeURIComponent(dept_id)}/export-summary`, {
+          withCredentials: true
+        })
+        .catch(() => ({ data: null }));
+
       if (format === 'pdf') {
         await generateDepartmentConsolidatedPdf({
           deptName,
           dept_id,
           analytics,
-          faculties
+          faculties,
+          exportSummary: summaryRes.data,
+          includeGraphs: includeCharts
         });
         toast.success("Department Consolidated PDF downloaded");
       } else {
-        exportDepartmentConsolidatedExcel({
+        await exportDepartmentConsolidatedExcel({
           deptName,
           dept_id,
           analytics,
-          faculties
+          faculties,
+          exportSummary: summaryRes.data,
+          includeCharts
         });
         toast.success("Department Consolidated Excel downloaded");
       }
@@ -66,12 +77,25 @@ export default function DepartmentExportModal({
       setDownloadingType(`fac-${format}`);
       setFacultyLoading(true);
 
-      const res = await apiClient.get(`/faculty-analytics/${selectedFacultyId}?dept_id=${dept_id}`, {
-        withCredentials: true
-      });
+      const [res, trendsRes, assignedRes] = await Promise.all([
+        apiClient.get(`/faculty-analytics/${encodeURIComponent(selectedFacultyId)}?dept_id=${encodeURIComponent(dept_id)}`, {
+          withCredentials: true
+        }),
+        apiClient
+          .get(`/faculty-analytics/${encodeURIComponent(selectedFacultyId)}/cycle-trends`, {
+            withCredentials: true
+          })
+          .catch(() => ({ data: null })),
+        apiClient
+          .get(`/faculty/assigned/${encodeURIComponent(selectedFacultyId)}?dept=${encodeURIComponent(dept_id)}`, {
+            withCredentials: true
+          })
+          .catch(() => ({ data: null }))
+      ]);
       const facAnalytics = res.data;
 
       const profile = facAnalytics.profile || {
+        faculty_id: currentFaculty?.faculty_id || selectedFacultyId,
         name: currentFaculty?.name,
         designation: currentFaculty?.designation,
         email: currentFaculty?.email,
@@ -82,14 +106,18 @@ export default function DepartmentExportModal({
         await generateFacultyAppraisalPdf({
           facultyProfile: profile,
           analytics: facAnalytics,
-          deptName
+          deptName,
+          includeGraphs: includeCharts
         });
         toast.success(`Appraisal PDF for ${profile.name} downloaded`);
       } else {
-        exportFacultyAppraisalExcel({
+        await exportFacultyAppraisalExcel({
           facultyProfile: profile,
           analytics: facAnalytics,
-          deptName
+          cycleTrends: trendsRes.data,
+          assignedSubjects: assignedRes.data,
+          deptName,
+          includeCharts
         });
         toast.success(`Appraisal Excel for ${profile.name} downloaded`);
       }
@@ -246,13 +274,13 @@ export default function DepartmentExportModal({
                 borderRadius: "10px",
                 border: "1px solid #E2E8F0",
                 padding: "16px",
-                marginBottom: "16px"
+                marginBottom: "12px"
               }}>
                 <div style={{ fontSize: "13.5px", fontWeight: "600", color: "#0F172A", marginBottom: "4px" }}>
                   Department Summary & Roster
                 </div>
                 <p style={{ margin: "0 0 12px 0", fontSize: "12.5px", color: "#64748B", lineHeight: "1.5" }}>
-                  Generates an institutional audit report with overall departmental standing and faculty-by-faculty score comparisons.
+                  Generates an institutional audit report with overall departmental standing, cycle matrix, course breakdown, and faculty-by-faculty score comparisons.
                 </p>
 
                 {/* Clean Metrics Strip */}
@@ -281,6 +309,50 @@ export default function DepartmentExportModal({
                   </div>
                 </div>
               </div>
+
+              <label style={{
+                display: "flex",
+                alignItems: "center",
+                gap: "8px",
+                padding: "8px 12px",
+                marginBottom: "14px",
+                borderRadius: "8px",
+                background: "#F8FAFC",
+                border: "1px solid #E2E8F0",
+                fontSize: "12.5px",
+                fontWeight: "500",
+                color: "#1E293B",
+                cursor: "pointer"
+              }}>
+                <input
+                  type="checkbox"
+                  checked={includeCharts}
+                  onChange={(e) => setIncludeCharts(e.target.checked)}
+                />
+                <span>Include Section Averages &amp; Bar Graphs (PDF &amp; Excel)</span>
+              </label>
+
+              <label style={{
+                display: "flex",
+                alignItems: "center",
+                gap: "8px",
+                padding: "8px 12px",
+                marginBottom: "14px",
+                borderRadius: "8px",
+                background: "#F8FAFC",
+                border: "1px solid #E2E8F0",
+                fontSize: "12.5px",
+                fontWeight: "500",
+                color: "#1E293B",
+                cursor: "pointer"
+              }}>
+                <input
+                  type="checkbox"
+                  checked={includeCharts}
+                  onChange={(e) => setIncludeCharts(e.target.checked)}
+                />
+                <span>Include Section, Cycle &amp; Tier Bar Graphs (PDF &amp; Excel)</span>
+              </label>
 
               {/* Action Buttons */}
               <div style={{ display: "flex", gap: "10px" }}>
@@ -418,6 +490,28 @@ export default function DepartmentExportModal({
                   </div>
                 )}
               </div>
+
+              <label style={{
+                display: "flex",
+                alignItems: "center",
+                gap: "8px",
+                padding: "8px 12px",
+                marginBottom: "14px",
+                borderRadius: "8px",
+                background: "#F8FAFC",
+                border: "1px solid #E2E8F0",
+                fontSize: "12.5px",
+                fontWeight: "500",
+                color: "#1E293B",
+                cursor: "pointer"
+              }}>
+                <input
+                  type="checkbox"
+                  checked={includeCharts}
+                  onChange={(e) => setIncludeCharts(e.target.checked)}
+                />
+                <span>Include Section, Cycle &amp; Tier Bar Graphs (PDF &amp; Excel)</span>
+              </label>
 
               {/* Action Buttons */}
               <div style={{ display: "flex", gap: "10px" }}>

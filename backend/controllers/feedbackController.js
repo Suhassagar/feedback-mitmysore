@@ -343,12 +343,39 @@ const submitFeedback = async (req, res) => {
       }
 
       if (faculty.section_remarks && typeof faculty.section_remarks === 'object') {
-        for (const [section_heading, remark_text] of Object.entries(faculty.section_remarks)) {
-          if (remark_text && typeof remark_text === 'string' && remark_text.trim() !== "") {
-            sectionRemarksToInsert.push({
-              session_id, dept_id, faculty_id: faculty.faculty_id,
-              course_id: faculty.course_id, section_heading, cycle_number: currentCycle, remark_text: remark_text.trim()
-            });
+        for (const [section_heading, remarkEntry] of Object.entries(faculty.section_remarks)) {
+          if (typeof remarkEntry === 'string') {
+            const cleanStr = remarkEntry.trim();
+            if (cleanStr !== "") {
+              sectionRemarksToInsert.push({
+                session_id, dept_id, faculty_id: faculty.faculty_id,
+                course_id: faculty.course_id, section_heading, cycle_number: currentCycle, remark_text: cleanStr
+              });
+            }
+          } else if (remarkEntry && typeof remarkEntry === 'object' && !Array.isArray(remarkEntry)) {
+            const seenSet = new Set();
+            const chips = Array.isArray(remarkEntry.chips) ? remarkEntry.chips : [];
+            for (const chip of chips) {
+              if (typeof chip === 'string') {
+                const cleanChip = chip.trim();
+                if (cleanChip !== "" && !seenSet.has(cleanChip.toLowerCase())) {
+                  seenSet.add(cleanChip.toLowerCase());
+                  sectionRemarksToInsert.push({
+                    session_id, dept_id, faculty_id: faculty.faculty_id,
+                    course_id: faculty.course_id, section_heading, cycle_number: currentCycle, remark_text: cleanChip
+                  });
+                }
+              }
+            }
+            if (typeof remarkEntry.text === 'string') {
+              const cleanText = remarkEntry.text.trim();
+              if (cleanText !== "" && !seenSet.has(cleanText.toLowerCase())) {
+                sectionRemarksToInsert.push({
+                  session_id, dept_id, faculty_id: faculty.faculty_id,
+                  course_id: faculty.course_id, section_heading, cycle_number: currentCycle, remark_text: cleanText
+                });
+              }
+            }
           }
         }
       }
@@ -620,21 +647,28 @@ const getSubjectsWithAvg = async (req, res) => {
 
 const getQuestionsAvg = async (req, res) => {
   const { faculty_id, course_id } = req.params;
-  const { sem, section } = req.query;
-  const dept_id = req.session.dept_id || req.query.dept_id;
+  const { sem, section, cycle } = req.query;
+  const dept_id = req.session?.dept_id || req.query.dept_id;
+  const cycleNum = parseInt(cycle, 10);
+  const hasCycleFilter = !isNaN(cycleNum) && cycleNum >= 1 && cycleNum <= 4;
+
   try {
     let q = db('global_student_feedback as f')
       .join('global_feedback_questions as q', function() {
         this.on(db.raw('f.question_id = q.question_id'))
           .andOn(db.raw('UPPER(TRIM(f.dept_id)) = UPPER(TRIM(q.dept_id))'));
       })
-      .whereRaw('UPPER(TRIM(f.faculty_id)) = ? AND UPPER(TRIM(f.course_id)) = ? AND f.is_genuine = 1', [
+      .whereRaw('UPPER(TRIM(f.faculty_id)) = ? AND UPPER(TRIM(f.course_id)) = ? AND COALESCE(f.is_genuine, 1) = 1', [
         String(faculty_id).trim().toUpperCase(),
         String(course_id).trim().toUpperCase()
       ]);
 
     if (dept_id) {
       q = q.andWhereRaw('UPPER(TRIM(f.dept_id)) = ?', [String(dept_id).trim().toUpperCase()]);
+    }
+
+    if (hasCycleFilter) {
+      q = q.andWhere('f.cycle_number', cycleNum);
     }
 
     if (sem && section) {
