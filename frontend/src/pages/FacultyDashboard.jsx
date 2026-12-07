@@ -5,7 +5,7 @@ import { useAuth } from "../context/AuthContext";
 import apiClient from "../services/apiClient";
 import { BarChart, Bar, LineChart, Line, XAxis, YAxis, CartesianGrid, ResponsiveContainer, Tooltip as RechartsTooltip, PieChart, Pie, Cell } from "recharts";
 import { Star, BookOpen, Calendar, CheckCircle, TrendingUp, TrendingDown, Download, Bell, Inbox, ChevronRight, BarChart3, Layers } from "lucide-react";
-import * as XLSX from "xlsx";
+import { exportFacultyAppraisalExcel } from "../utils/reportExcelEngine";
 import StudentRosterModal from "../features/faculty/components/StudentRosterModal";
 import EmptyState from "../components/ui/EmptyState";
 
@@ -86,68 +86,28 @@ export default function FacultyDashboard() {
     fetchTrends();
   }, [selectedFilter, user?.faculty_id]);
 
-  const handleDownloadExcel = () => {
+  const handleDownloadExcel = async () => {
     if (!analytics) return;
-    
-    // 1. Format Overall Stats
-    const statsData = [
-      ["Metric", "Value"],
-      ["Faculty Name", analytics.profile?.name],
-      ["Department", analytics.profile?.dept_name],
-      ["Average Rating", analytics.avgRating],
-      ["Total Feedback Responses", analytics.totalFeedback],
-      ["Submission Rate", `${completionRate}%`],
-    ];
-
-    // 2. Format Subject Breakdown
-    const subjectData = [
-      ["Course Name", "Course Code", "Average Rating"],
-      ...(analytics.subjectData || []).map(sub => [sub.course_name, sub.course_code, parseFloat(sub.avg_rating).toFixed(2)])
-    ];
-
-    // 3. Format Question Breakdown
-    const questionData = [
-      ["Question", "Average Score"],
-      ...(analytics.radarData || []).map(q => [q.question, parseFloat(q.avg_rating).toFixed(2)])
-    ];
-
-    // Create Worksheets
-    const wb = XLSX.utils.book_new();
-    const wsStats = XLSX.utils.aoa_to_sheet(statsData);
-    const wsSubjects = XLSX.utils.aoa_to_sheet(subjectData);
-    const wsQuestions = XLSX.utils.aoa_to_sheet(questionData);
-
-    XLSX.utils.book_append_sheet(wb, wsStats, "Overview");
-    XLSX.utils.book_append_sheet(wb, wsSubjects, "Subjects");
-    XLSX.utils.book_append_sheet(wb, wsQuestions, "Detailed Feedback");
-
-    // 4. Format 4-Cycle Progression Data (if available)
-    if (cycleTrends?.questions && cycleTrends.questions.length > 0) {
-      const cycleRows = [
-        ["Question ID", "Question Text", "Cycle 1 (Post IA-1)", "Cycle 2 (Post IA-2)", "Cycle 3 (Post IA-3)", "Cycle 4 (Sem-End)", "Cumulative Avg", "Progression Delta (Δ)"],
-        ...cycleTrends.questions.map(q => [
-          q.question_id,
-          q.question_text,
-          q.c1_avg,
-          q.c2_avg,
-          q.c3_avg,
-          q.c4_avg,
-          q.overall_avg,
-          q.delta >= 0 ? `+${q.delta}` : `${q.delta}`
-        ])
-      ];
-      const wsCycle = XLSX.utils.aoa_to_sheet(cycleRows);
-      XLSX.utils.book_append_sheet(wb, wsCycle, "4-Cycle Progression");
+    try {
+      await exportFacultyAppraisalExcel({
+        facultyProfile: {
+          faculty_id: user?.faculty_id,
+          name: analytics.profile?.name || user?.name,
+          designation: analytics.profile?.designation || user?.position || "Faculty",
+          email: analytics.profile?.email || user?.email,
+          dept_name: analytics.profile?.dept_name || user?.dept_id
+        },
+        analytics,
+        cycleTrends,
+        assignedSubjects: analytics.assignedSubjects || [],
+        deptName: analytics.profile?.dept_name || user?.dept_id || "Department",
+        includeCharts: true
+      });
+      toast.success("Excel report with analytics charts downloaded successfully!");
+    } catch (err) {
+      console.error("Faculty dashboard Excel export error:", err);
+      toast.error("Failed to generate Excel report");
     }
-
-    // Generate Excel file
-    let filename = `Feedback_Report_${analytics.profile?.name || 'Faculty'}.xlsx`;
-    if (selectedFilter !== "all") {
-        const [, sem, section] = selectedFilter.split("|");
-        filename = `Feedback_Report_Sem${sem}_Sec${section}.xlsx`;
-    }
-    XLSX.writeFile(wb, filename.replace(/\s+/g, '_'));
-    toast.success("Excel report downloaded successfully!");
   };
 
   if (loading) {

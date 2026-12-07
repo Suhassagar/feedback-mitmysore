@@ -18,6 +18,7 @@ export default function AdminReports() {
   const [loading, setLoading] = useState(true);
   const [deptLoading, setDeptLoading] = useState(false);
   const [downloadingType, setDownloadingType] = useState(null);
+  const [includeCharts, setIncludeCharts] = useState(true);
 
   // Load all departments on mount
   useEffect(() => {
@@ -96,20 +97,30 @@ export default function AdminReports() {
   const handleExportDept = async (format) => {
     try {
       setDownloadingType(`dept-${format}`);
+      const summaryRes = await apiClient
+        .get(`/department/analytics/${encodeURIComponent(selectedDeptId)}/export-summary`, {
+          withCredentials: true
+        })
+        .catch(() => ({ data: null }));
+
       if (format === 'pdf') {
         await generateDepartmentConsolidatedPdf({
           deptName,
           dept_id: selectedDeptId,
           analytics: deptAnalytics,
-          faculties
+          faculties,
+          exportSummary: summaryRes.data,
+          includeGraphs: includeCharts
         });
         toast.success(`Department PDF for ${deptName} downloaded!`);
       } else {
-        exportDepartmentConsolidatedExcel({
+        await exportDepartmentConsolidatedExcel({
           deptName,
           dept_id: selectedDeptId,
           analytics: deptAnalytics,
-          faculties
+          faculties,
+          exportSummary: summaryRes.data,
+          includeCharts
         });
         toast.success(`Department Excel for ${deptName} downloaded!`);
       }
@@ -130,12 +141,25 @@ export default function AdminReports() {
 
     try {
       setDownloadingType(`fac-${format}`);
-      const res = await apiClient.get(`/faculty-analytics/${selectedFacultyId}?dept_id=${selectedDeptId}`, {
-        withCredentials: true
-      });
+      const [res, trendsRes, assignedRes] = await Promise.all([
+        apiClient.get(`/faculty-analytics/${encodeURIComponent(selectedFacultyId)}?dept_id=${encodeURIComponent(selectedDeptId)}`, {
+          withCredentials: true
+        }),
+        apiClient
+          .get(`/faculty-analytics/${encodeURIComponent(selectedFacultyId)}/cycle-trends`, {
+            withCredentials: true
+          })
+          .catch(() => ({ data: null })),
+        apiClient
+          .get(`/faculty/assigned/${encodeURIComponent(selectedFacultyId)}?dept=${encodeURIComponent(selectedDeptId)}`, {
+            withCredentials: true
+          })
+          .catch(() => ({ data: null }))
+      ]);
       const facAnalytics = res.data;
 
       const profile = facAnalytics.profile || {
+        faculty_id: currentFaculty?.faculty_id || selectedFacultyId,
         name: currentFaculty?.name,
         designation: currentFaculty?.designation,
         email: currentFaculty?.email,
@@ -146,14 +170,18 @@ export default function AdminReports() {
         await generateFacultyAppraisalPdf({
           facultyProfile: profile,
           analytics: facAnalytics,
-          deptName
+          deptName,
+          includeGraphs: includeCharts
         });
         toast.success(`Appraisal PDF for ${profile.name} downloaded!`);
       } else {
-        exportFacultyAppraisalExcel({
+        await exportFacultyAppraisalExcel({
           facultyProfile: profile,
           analytics: facAnalytics,
-          deptName
+          cycleTrends: trendsRes.data,
+          assignedSubjects: assignedRes.data,
+          deptName,
+          includeCharts
         });
         toast.success(`Appraisal Excel for ${profile.name} downloaded!`);
       }
@@ -309,10 +337,32 @@ export default function AdminReports() {
               </div>
             </div>
 
-            {/* Actions */}
-            <div style={{ display: "flex", gap: "12px", flexWrap: "wrap" }}>
-              <button
-                onClick={() => handleExportDept('excel')}
+              <label style={{
+                display: "flex",
+                alignItems: "center",
+                gap: "8px",
+                padding: "8px 12px",
+                marginBottom: "14px",
+                borderRadius: "10px",
+                background: "#F8FAFC",
+                border: "1px solid #E2E8F0",
+                fontSize: "13px",
+                fontWeight: "600",
+                color: "#1E293B",
+                cursor: "pointer"
+              }}>
+                <input
+                  type="checkbox"
+                  checked={includeCharts}
+                  onChange={(e) => setIncludeCharts(e.target.checked)}
+                />
+                <span>Include Section Averages &amp; Bar Graphs (PDF &amp; Excel)</span>
+              </label>
+
+              {/* Actions */}
+              <div style={{ display: "flex", gap: "12px", flexWrap: "wrap" }}>
+                <button
+                  onClick={() => handleExportDept('excel')}
                 disabled={downloadingType === 'dept-excel'}
                 style={{
                   flex: "1 1 200px",
@@ -453,6 +503,28 @@ export default function AdminReports() {
                 </div>
               )}
             </div>
+
+            <label style={{
+              display: "flex",
+              alignItems: "center",
+              gap: "8px",
+              padding: "8px 12px",
+              marginBottom: "14px",
+              borderRadius: "10px",
+              background: "#F8FAFC",
+              border: "1px solid #E2E8F0",
+              fontSize: "13px",
+              fontWeight: "600",
+              color: "#1E293B",
+              cursor: "pointer"
+            }}>
+              <input
+                type="checkbox"
+                checked={includeCharts}
+                onChange={(e) => setIncludeCharts(e.target.checked)}
+              />
+              <span>Include Section, Cycle &amp; Tier Bar Graphs (PDF &amp; Excel)</span>
+            </label>
 
             {/* Actions */}
             <div style={{ display: "flex", gap: "12px", flexWrap: "wrap" }}>

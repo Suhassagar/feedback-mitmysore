@@ -1,0 +1,257 @@
+.mitm-confirm-page {
+  min-height: 100vh;
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: clamp(20px, 4vw, 40px) 16px;
+  background: radial-gradient(circle at top right, #EEF2FF 0%, #F8FAFC 48%, #F1F5F9 100%);
+  box-sizing: border-box;
+}
+
+.mitm-confirm-card {
+  width: 100%;
+  max-width: 500px;
+  background: #ffffff;
+  border: 1.5px solid #FDE68A;
+  border-radius: 24px;
+  padding: clamp(32px, 5vw, 48px) clamp(20px, 4vw, 36px) clamp(26px, 4vw, 36px);
+  box-shadow: 0 24px 48px -18px rgba(15, 23, 42, 0.14);
+  text-align: center;
+  position: relative;
+  overflow: hidden;
+}
+
+.mitm-confirm-crest-zone {
+  position: relative;
+  width: 126px;
+  height: 126px;
+  margin: 0 auto;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.mitm-confirm-pulse {
+  position: absolute;
+  inset: 0;
+  border-radius: 50%;
+  border: 2px solid rgba(16, 185, 129, 0.45);
+  opacity: 0;
+  pointer-events: none;
+}
+
+.mitm-confirm-pulse-1 {
+  animation: mitmConfirmRippleOut 1.8s cubic-bezier(0.16, 1, 0.3, 1) 0.25s infinite;
+}
+
+.mitm-confirm-pulse-2 {
+  border-color: rgba(217, 119, 6, 0.4);
+  animation: mitmConfirmRippleOut 1.8s cubic-bezier(0.16, 1, 0.3, 1) 0.75s infinite;
+}
+
+.mitm-confirm-logo-ring {
+  width: 92px;
+  height: 92px;
+  border-radius: 50%;
+  padding: 4px;
+  background: #ffffff;
+  border: 2.5px solid #10B981;
+  box-shadow: 0 12px 28px rgba(16, 185, 129, 0.22);
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  transform: scale(0.6);
+  opacity: 0;
+  animation: mitmConfirmPopIn 0.55s cubic-bezier(0.34, 1.56, 0.64, 1) 0.1s forwards;
+}
+
+.mitm-confirm-logo-ring img {
+  width: 100%;
+  height: 100%;
+  border-radius: 50%;
+  object-fit: cover;
+  display: block;
+}
+
+.mitm-confirm-check-badge {
+  position: absolute;
+  right: -4px;
+  bottom: -2px;
+  width: 36px;
+  height: 36px;
+  border-radius: 50%;
+  background: linear-gradient(135deg, #10B981, #059669);
+  border: 3px solid #ffffff;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  box-shadow: 0 6px 14px rgba(5, 150, 105, 0.35);
+  transform: scale(0);
+  animation: mitmConfirmPopIn 0.45s cubic-bezier(0.34, 1.56, 0.64, 1) 0.45s forwards;
+}
+
+.mitm-confirm-check-path {
+  stroke-dasharray: 28;
+  stroke-dashoffset: 28;
+  animation: mitmConfirmDrawStroke 0.45s ease-out 0.68s forwards;
+}
+
+.mitm-confirm-title {
+  margin: 20px 0 8px;
+  font-size: clamp(20px, 3vw, 23px);
+  font-weight: 800;
+  color: #0F172A;
+  letter-spacing: -0.02em;
+  opacity: 0;
+  transform: translateY(10px);
+  animation: mitmConfirmFadeUp 0.45s ease 0.55s forwards;
+}
+
+.mitm-confirm-subtitle {
+  margin: 0 auto 18px;
+  font-size: 14px;
+  color: #475569;
+  line-height: 1.55;
+  max-width: 370px;
+  opacity: 0;
+  transform: translateY(10px);
+  animation: mitmConfirmFadeUp 0.45s ease 0.72s forwards;
+}
+
+.mitm-confirm-subtitle strong {
+  color: #1E3A8A;
+}
+
+.mitm-confirm-pills {
+  display: flex;
+  justify-content: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 18px;
+  opacity: 0;
+  transform: translateY(10px);
+  animation: mitmConfirmFadeUp 0.45s ease 0.88s forwards;
+}
+
+.mitm-confirm-pill {
+  font-size: 11.5px;
+  font-weight: 700;
+  padding: 5px 12px;
+  border-radius: 999px;
+  background: #ECFDF5;
+  color: #065F46;
+  border: 1px solid #A7F3D0;
+}
+
+.mitm-confirm-pill-gold {
+  background: #FFFBEB;
+  color: #92400E;
+  border-color: #FDE68A;
+}
+
+.mitm-confirm-progress-track {
+  width: min(260px, 85%);
+  height: 5px;
+  border-radius: 999px;
+  background: #E2E8F0;
+  margin: 0 auto;
+  overflow: hidden;
+  opacity: 0;
+  transform: translateY(10px);
+  animation: mitmConfirmFadeUp 0.45s ease 0.88s forwards;
+}
+
+.mitm-confirm-progress-fill {
+  width: 100%;
+  height: 100%;
+  background: linear-gradient(90deg, #10B981, #D97706);
+  transform: scaleX(0);
+  transform-origin: left;
+  animation: mitmConfirmFillProgress var(--mitm-fill-duration, 3200ms) linear 0.8s forwards;
+}
+
+.mitm-confirm-redirect-note {
+  margin-top: 10px;
+  font-size: 12px;
+  color: #64748B;
+  font-weight: 500;
+  opacity: 0;
+  transform: translateY(10px);
+  animation: mitmConfirmFadeUp 0.45s ease 0.88s forwards;
+}
+
+.mitm-confirm-btn {
+  margin-top: 18px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  background: linear-gradient(135deg, #0F172A, #1E3A8A);
+  color: #ffffff;
+  border: none;
+  padding: 10px 20px;
+  border-radius: 12px;
+  font-size: 13px;
+  font-weight: 700;
+  cursor: pointer;
+  box-shadow: 0 8px 18px rgba(30, 58, 138, 0.22);
+  opacity: 0;
+  transform: translateY(10px);
+  animation: mitmConfirmFadeUp 0.45s ease 0.96s forwards;
+  transition: transform 0.15s ease, box-shadow 0.15s ease;
+}
+
+.mitm-confirm-btn:hover {
+  transform: translateY(-1px);
+  box-shadow: 0 10px 22px rgba(30, 58, 138, 0.28);
+}
+
+@keyframes mitmConfirmPopIn {
+  0% { transform: scale(0.3); opacity: 0; }
+  100% { transform: scale(1); opacity: 1; }
+}
+
+@keyframes mitmConfirmDrawStroke {
+  to { stroke-dashoffset: 0; }
+}
+
+@keyframes mitmConfirmRippleOut {
+  0% { transform: scale(0.75); opacity: 0.75; }
+  100% { transform: scale(1.65); opacity: 0; }
+}
+
+@keyframes mitmConfirmFadeUp {
+  to { opacity: 1; transform: translateY(0); }
+}
+
+@keyframes mitmConfirmFillProgress {
+  to { transform: scaleX(1); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .mitm-confirm-pulse {
+    animation: none;
+    opacity: 0;
+  }
+  .mitm-confirm-logo-ring,
+  .mitm-confirm-check-badge,
+  .mitm-confirm-title,
+  .mitm-confirm-subtitle,
+  .mitm-confirm-pills,
+  .mitm-confirm-progress-track,
+  .mitm-confirm-redirect-note,
+  .mitm-confirm-btn {
+    animation: none;
+    opacity: 1;
+    transform: none;
+  }
+  .mitm-confirm-check-path {
+    animation: none;
+    stroke-dashoffset: 0;
+  }
+  .mitm-confirm-progress-fill {
+    animation: mitmConfirmFillProgress var(--mitm-fill-duration, 3200ms) linear 0s forwards;
+  }
+}

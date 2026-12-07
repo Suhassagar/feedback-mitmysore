@@ -1421,7 +1421,12 @@ const getSessionReportData = async (req, res) => {
         'sf.course_id',
         'sf.question_id',
         db.raw('ROUND(AVG(sf.rating), 2) as avg_rating'),
-        db.raw('COUNT(sf.rating) as count')
+        db.raw('COUNT(sf.rating) as count'),
+        db.raw('SUM(CASE WHEN sf.rating = 1 THEN 1 ELSE 0 END) as r1_count'),
+        db.raw('SUM(CASE WHEN sf.rating = 2 THEN 1 ELSE 0 END) as r2_count'),
+        db.raw('SUM(CASE WHEN sf.rating = 3 THEN 1 ELSE 0 END) as r3_count'),
+        db.raw('SUM(CASE WHEN sf.rating = 4 THEN 1 ELSE 0 END) as r4_count'),
+        db.raw('SUM(CASE WHEN sf.rating = 5 THEN 1 ELSE 0 END) as r5_count')
       )
       .groupBy('sf.faculty_id', 'sf.course_id', 'sf.question_id');
 
@@ -1439,6 +1444,11 @@ const getSessionReportData = async (req, res) => {
         const stat = fqMap.get(`${fKey}_${q.question_id}`);
         const avg = stat ? parseFloat(stat.avg_rating).toFixed(2) : "0.00";
         const avgNum = parseFloat(avg);
+        const r1 = stat ? parseInt(stat.r1_count, 10) || 0 : 0;
+        const r2 = stat ? parseInt(stat.r2_count, 10) || 0 : 0;
+        const r3 = stat ? parseInt(stat.r3_count, 10) || 0 : 0;
+        const r4 = stat ? parseInt(stat.r4_count, 10) || 0 : 0;
+        const r5 = stat ? parseInt(stat.r5_count, 10) || 0 : 0;
         return {
           question_id: q.question_id,
           question_number: qIdx + 1,
@@ -1447,6 +1457,7 @@ const getSessionReportData = async (req, res) => {
           avg_rating: avg,
           score_percentage: ((avgNum / 5) * 100).toFixed(1),
           count: stat ? parseInt(stat.count, 10) : 0,
+          rating_distribution: { 1: r1, 2: r2, 3: r3, 4: r4, 5: r5, total: r1 + r2 + r3 + r4 + r5 },
           performance_category: getCategoryForRating(avg)
         };
       });
@@ -1456,11 +1467,18 @@ const getSessionReportData = async (req, res) => {
       for (const q of fQuestions) {
         const heading = q.question_heading;
         if (!sectionMap.has(heading)) {
-          sectionMap.set(heading, { heading, weightedSum: 0, totalResponses: 0, totalQuestions: 0, qNumbers: [] });
+          sectionMap.set(heading, { heading, weightedSum: 0, totalResponses: 0, totalQuestions: 0, qNumbers: [], r1: 0, r2: 0, r3: 0, r4: 0, r5: 0 });
         }
         const s = sectionMap.get(heading);
         s.totalQuestions += 1;
         s.qNumbers.push(q.question_number);
+        if (q.rating_distribution) {
+          s.r1 += q.rating_distribution[1];
+          s.r2 += q.rating_distribution[2];
+          s.r3 += q.rating_distribution[3];
+          s.r4 += q.rating_distribution[4];
+          s.r5 += q.rating_distribution[5];
+        }
         const score = parseFloat(q.avg_rating);
         if (score > 0) {
           const weight = q.count > 0 ? q.count : 1;
@@ -1487,6 +1505,14 @@ const getSessionReportData = async (req, res) => {
           avg_rating: avg,
           score_percentage: ((avgNum / 5) * 100).toFixed(1),
           questions_count: s.totalQuestions,
+          rating_distribution: {
+            1: s.r1,
+            2: s.r2,
+            3: s.r3,
+            4: s.r4,
+            5: s.r5,
+            total: s.r1 + s.r2 + s.r3 + s.r4 + s.r5
+          },
           performance_category: getCategoryForRating(avg)
         };
       });

@@ -1,8 +1,14 @@
-import React from "react";
+import React, { useState, useEffect } from "react";
+
+const PORTAL_BOOT_STAGES = [
+  "Connecting to MITM Abhipraya...",
+  "Verifying secure channel...",
+  "Preparing evaluation portal..."
+];
 
 /**
  * Universal Default Loading Component for MITM ABHIPRAYA
- * Fully responsive & compatible across all device types (Mobile, Tablet, Desktop, iOS Safari, Android Chrome).
+ * Sonar Crest Pulse + Wave design, responsive across mobile, tablet, and desktop.
  *
  * @param {string} message - Contextual status message (default: "Connecting to portal...")
  * @param {boolean} fullScreen - Whether to take full viewport (100dvh/100vh) or container bounds
@@ -11,9 +17,26 @@ export default function LoadingFallback({
   message = "Connecting to portal...",
   fullScreen = true,
 }) {
+  const isDefaultPortalBoot = message === "Connecting to portal...";
+  const [stageIndex, setStageIndex] = useState(0);
+
+  useEffect(() => {
+    if (!isDefaultPortalBoot) return undefined;
+    const timer = setInterval(() => {
+      setStageIndex((prev) => (prev + 1) % PORTAL_BOOT_STAGES.length);
+    }, 2600);
+    return () => clearInterval(timer);
+  }, [isDefaultPortalBoot]);
+
+  const activeMessage = isDefaultPortalBoot
+    ? PORTAL_BOOT_STAGES[stageIndex]
+    : message;
+
   return (
     <div
       className="mitm-universal-loader"
+      role="status"
+      aria-live="polite"
       style={{
         display: "flex",
         flexDirection: "column",
@@ -47,25 +70,25 @@ export default function LoadingFallback({
         <div
           style={{
             position: "absolute",
-            top: "30%",
-            left: "35%",
-            width: "clamp(300px, 40vw, 500px)",
-            height: "clamp(300px, 40vw, 500px)",
+            top: "28%",
+            left: "34%",
+            width: "clamp(260px, 40vw, 480px)",
+            height: "clamp(260px, 40vw, 480px)",
             background: "radial-gradient(circle, rgba(2, 132, 199, 0.06) 0%, rgba(2, 132, 199, 0) 70%)",
-            filter: "blur(80px)",
-            WebkitFilter: "blur(80px)",
+            filter: "blur(70px)",
+            WebkitFilter: "blur(70px)",
           }}
         />
         <div
           style={{
             position: "absolute",
-            bottom: "30%",
-            right: "32%",
-            width: "clamp(260px, 35vw, 440px)",
-            height: "clamp(260px, 35vw, 440px)",
-            background: "radial-gradient(circle, rgba(37, 99, 235, 0.05) 0%, rgba(37, 99, 235, 0) 70%)",
-            filter: "blur(80px)",
-            WebkitFilter: "blur(80px)",
+            bottom: "28%",
+            right: "30%",
+            width: "clamp(240px, 34vw, 420px)",
+            height: "clamp(240px, 34vw, 420px)",
+            background: "radial-gradient(circle, rgba(217, 119, 6, 0.05) 0%, rgba(217, 119, 6, 0) 70%)",
+            filter: "blur(70px)",
+            WebkitFilter: "blur(70px)",
           }}
         />
       </div>
@@ -80,48 +103,32 @@ export default function LoadingFallback({
           alignItems: "center",
           justifyContent: "center",
           textAlign: "center",
+          maxWidth: "100%",
         }}
       >
-        {/* Orbital Crest Animation */}
+        {/* Dual Sonar Ripple + Stationary MITM Emblem */}
         <div
           style={{
             position: "relative",
-            width: "clamp(124px, 18vw, 140px)",
-            height: "clamp(124px, 18vw, 140px)",
+            width: "clamp(124px, 18vw, 144px)",
+            height: "clamp(124px, 18vw, 144px)",
             display: "flex",
             alignItems: "center",
             justifyContent: "center",
-            marginBottom: "clamp(16px, 3vw, 24px)",
+            marginBottom: "clamp(14px, 2.8vw, 22px)",
           }}
         >
-          {/* Azure Orbit Ring */}
-          <div
-            className="mitm-orbit-ring"
-            style={{
-              position: "absolute",
-              width: "clamp(118px, 17vw, 132px)",
-              height: "clamp(118px, 17vw, 132px)",
-              borderRadius: "50%",
-              border: "2.5px solid transparent",
-              borderTopColor: "#0284C7",
-              borderRightColor: "rgba(2, 132, 199, 0.35)",
-              filter: "drop-shadow(0 0 6px rgba(2, 132, 199, 0.35))",
-              WebkitFilter: "drop-shadow(0 0 6px rgba(2, 132, 199, 0.35))",
-              animation: "mitmSpinOrbit 1.8s linear infinite",
-              WebkitAnimation: "mitmSpinOrbit 1.8s linear infinite",
-              zIndex: 1,
-            }}
-          />
+          <span className="mitm-sonar-ring mitm-sonar-azure" aria-hidden="true" />
+          <span className="mitm-sonar-ring mitm-sonar-gold" aria-hidden="true" />
 
-          {/* 50% Circular College Emblem Badge */}
           <div
             style={{
-              width: "clamp(78px, 11vw, 88px)",
-              height: "clamp(78px, 11vw, 88px)",
+              width: "clamp(76px, 11vw, 88px)",
+              height: "clamp(76px, 11vw, 88px)",
               borderRadius: "50%",
               background: "#FFFFFF",
               padding: "5px",
-              boxShadow: "0 10px 25px -4px rgba(15, 23, 42, 0.1), 0 4px 14px rgba(2, 132, 199, 0.08)",
+              boxShadow: "0 10px 25px -4px rgba(15, 23, 42, 0.12), 0 4px 14px rgba(2, 132, 199, 0.08)",
               position: "relative",
               zIndex: 2,
               display: "flex",
@@ -144,7 +151,6 @@ export default function LoadingFallback({
                 display: "block",
               }}
               onError={(e) => {
-                // Graceful fallback if path is relative or different origin
                 e.target.onerror = null;
                 e.target.src = "./logo.jpeg";
               }}
@@ -152,69 +158,165 @@ export default function LoadingFallback({
           </div>
         </div>
 
-        {/* Animated Contextual Status Text */}
+        {/* Complete Institutional Title */}
         <div
           style={{
-            fontSize: "clamp(13px, 3.5vw, 14.5px)",
+            fontSize: "clamp(12px, 3.2vw, 14px)",
+            fontWeight: "800",
+            letterSpacing: "1.3px",
+            color: "#0F172A",
+            lineHeight: "1.35",
+            marginBottom: "4px",
+            overflowWrap: "break-word",
+            maxWidth: "min(92vw, 440px)",
+          }}
+        >
+          MAHARAJA INSTITUTE OF TECHNOLOGY MYSORE
+        </div>
+
+        <div
+          style={{
+            fontSize: "11.5px",
+            fontWeight: "700",
+            letterSpacing: "1.1px",
+            color: "#1E3A8A",
+            marginBottom: "14px",
+          }}
+        >
+          MITM ABHIPRAYA
+        </div>
+
+        {/* 4-Dot Bouncing Wave Bar */}
+        <div className="mitm-wave-dots" aria-hidden="true">
+          <span />
+          <span />
+          <span />
+          <span />
+        </div>
+
+        {/* Contextual Status Message */}
+        <div
+          style={{
+            fontSize: "clamp(12.5px, 3.3vw, 14px)",
             fontWeight: "500",
             color: "#475569",
-            letterSpacing: "0.25px",
-            display: "flex",
-            alignItems: "center",
-            justifyContent: "center",
-            gap: "2px",
+            letterSpacing: "0.2px",
+            marginTop: "12px",
             userSelect: "none",
             WebkitUserSelect: "none",
           }}
         >
-          <span>{message}</span>
-          <span className="mitm-pulse-dots" aria-hidden="true">
-            <span>.</span>
-            <span>.</span>
-            <span>.</span>
-          </span>
+          {activeMessage}
         </div>
       </div>
 
-      {/* Embedded High-Performance Keyframes */}
+      {/* Embedded WebKit + Standard Keyframes & Reduced Motion Support */}
       <style>{`
-        @keyframes mitmSpinOrbit {
+        .mitm-sonar-ring {
+          position: absolute;
+          width: clamp(78px, 11.5vw, 90px);
+          height: clamp(78px, 11.5vw, 90px);
+          border-radius: 50%;
+          pointer-events: none;
+          z-index: 1;
+          animation: mitmSonarRipple 2.4s cubic-bezier(0.15, 0.65, 0.35, 1) infinite;
+          -webkit-animation: mitmSonarRipple 2.4s cubic-bezier(0.15, 0.65, 0.35, 1) infinite;
+        }
+        .mitm-sonar-azure {
+          border: 2px solid rgba(2, 132, 199, 0.45);
+        }
+        .mitm-sonar-gold {
+          border: 2px solid rgba(217, 119, 6, 0.45);
+          animation-delay: 1.2s;
+          -webkit-animation-delay: 1.2s;
+        }
+        @keyframes mitmSonarRipple {
           0% {
-            transform: rotate(0deg);
-            -webkit-transform: rotate(0deg);
+            transform: scale(0.95);
+            -webkit-transform: scale(0.95);
+            opacity: 0.85;
           }
           100% {
-            transform: rotate(360deg);
-            -webkit-transform: rotate(360deg);
+            transform: scale(1.95);
+            -webkit-transform: scale(1.95);
+            opacity: 0;
           }
         }
-        @-webkit-keyframes mitmSpinOrbit {
+        @-webkit-keyframes mitmSonarRipple {
           0% {
-            -webkit-transform: rotate(0deg);
+            -webkit-transform: scale(0.95);
+            opacity: 0.85;
           }
           100% {
-            -webkit-transform: rotate(360deg);
+            -webkit-transform: scale(1.95);
+            opacity: 0;
           }
         }
-        .mitm-pulse-dots span {
-          animation: mitmBlinkDots 1.4s infinite;
-          -webkit-animation: mitmBlinkDots 1.4s infinite;
-          opacity: 0;
-          color: #0284C7;
-          font-weight: 700;
+
+        .mitm-wave-dots {
+          display: inline-flex;
+          align-items: center;
+          justify-content: center;
+          gap: 7px;
+        }
+        .mitm-wave-dots span {
+          width: 7px;
+          height: 7px;
+          border-radius: 50%;
           display: inline-block;
-          font-size: 1.1em;
+          animation: mitmWaveBounce 1.1s ease-in-out infinite;
+          -webkit-animation: mitmWaveBounce 1.1s ease-in-out infinite;
         }
-        .mitm-pulse-dots span:nth-child(1) { animation-delay: 0s; -webkit-animation-delay: 0s; }
-        .mitm-pulse-dots span:nth-child(2) { animation-delay: 0.2s; -webkit-animation-delay: 0.2s; }
-        .mitm-pulse-dots span:nth-child(3) { animation-delay: 0.4s; -webkit-animation-delay: 0.4s; }
-        @keyframes mitmBlinkDots {
-          0%, 100% { opacity: 0; }
-          50% { opacity: 1; }
+        .mitm-wave-dots span:nth-child(1) {
+          background: #0284C7;
+          animation-delay: 0s;
+          -webkit-animation-delay: 0s;
         }
-        @-webkit-keyframes mitmBlinkDots {
-          0%, 100% { opacity: 0; }
-          50% { opacity: 1; }
+        .mitm-wave-dots span:nth-child(2) {
+          background: #1E3A8A;
+          animation-delay: 0.15s;
+          -webkit-animation-delay: 0.15s;
+        }
+        .mitm-wave-dots span:nth-child(3) {
+          background: #D97706;
+          animation-delay: 0.3s;
+          -webkit-animation-delay: 0.3s;
+        }
+        .mitm-wave-dots span:nth-child(4) {
+          background: #0F172A;
+          animation-delay: 0.45s;
+          -webkit-animation-delay: 0.45s;
+        }
+        @keyframes mitmWaveBounce {
+          0%, 80%, 100% {
+            transform: translateY(0);
+            -webkit-transform: translateY(0);
+            opacity: 0.45;
+          }
+          40% {
+            transform: translateY(-6px);
+            -webkit-transform: translateY(-6px);
+            opacity: 1;
+          }
+        }
+        @-webkit-keyframes mitmWaveBounce {
+          0%, 80%, 100% {
+            -webkit-transform: translateY(0);
+            opacity: 0.45;
+          }
+          40% {
+            -webkit-transform: translateY(-6px);
+            opacity: 1;
+          }
+        }
+
+        @media (prefers-reduced-motion: reduce) {
+          .mitm-sonar-ring,
+          .mitm-wave-dots span {
+            animation: none !important;
+            -webkit-animation: none !important;
+            opacity: 0.8;
+          }
         }
       `}</style>
     </div>

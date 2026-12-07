@@ -1,8 +1,8 @@
 import { useState, useEffect } from "react";
 import apiClient from "../../../services/apiClient";
-import { ResponsiveContainer, BarChart, Bar, XAxis, YAxis, Tooltip, CartesianGrid } from "recharts";
+import { ResponsiveContainer, BarChart, Bar, XAxis, YAxis, Tooltip, CartesianGrid, LineChart, Line } from "recharts";
 import { 
-  Shield, Star, BookOpen, MessageSquare, Plus, Edit, Trash2, Calendar, ArrowLeft 
+  Shield, Star, BookOpen, MessageSquare, Plus, Edit, Trash2, Calendar, ArrowLeft, TrendingUp, Layers, FileSpreadsheet, Loader2 
 } from "lucide-react";
 import { toast } from "react-hot-toast";
 
@@ -16,6 +16,8 @@ import { useDepartmentName } from "../../../hooks/useDepartmentName";
 import ConfirmModal from "../../../components/ui/ConfirmModal";
 import EmptyState from "../../../components/ui/EmptyState";
 import FacultyAvatar from "../../../components/ui/FacultyAvatar";
+import FacultyQualitativeCard from "../../../components/FacultyQualitativeCard";
+import { exportFacultyAppraisalExcel } from "../../../utils/reportExcelEngine";
 
 export default function FacultyProfile({ 
   selectedFaculty, 
@@ -28,6 +30,9 @@ export default function FacultyProfile({
   const [assignedSubjects, setAssignedSubjects] = useState([]);
   const [facultyAnalytics, setFacultyAnalytics] = useState(null);
   const [facultyNotes, setFacultyNotes] = useState([]);
+  const [qualitativeFeedback, setQualitativeFeedback] = useState({ sectionRemarks: [], facultyRemarks: [], privacySummary: null });
+  const [cycleTrends, setCycleTrends] = useState(null);
+  const [selectedCycle, setSelectedCycle] = useState("all");
   const [isLoadingData, setIsLoadingData] = useState(false);
   const [subjectToRemove, setSubjectToRemove] = useState(null);
   
@@ -41,31 +46,80 @@ export default function FacultyProfile({
   const [assignForm, setAssignForm] = useState({ courseCode: "", sem: "", section: "" });
   const [showViewSubjectsModal, setShowViewSubjectsModal] = useState(false);
   const [showOverallAnalyticsModal, setShowOverallAnalyticsModal] = useState(false);
+  const [exportingExcel, setExportingExcel] = useState(false);
+
+  useEffect(() => {
+    setSelectedCycle("all");
+    setExpandedGraphId(null);
+  }, [selectedFaculty?.faculty_id]);
 
   useEffect(() => {
     if (selectedFaculty) {
       loadFacultyData();
     }
-  }, [selectedFaculty]);
+  }, [selectedFaculty?.faculty_id, selectedCycle]);
 
   const loadFacultyData = async () => {
     setIsLoadingData(true);
     setAssignedSubjects([]);
     setFacultyAnalytics(null);
     setFacultyNotes([]);
+    setQualitativeFeedback({ sectionRemarks: [], facultyRemarks: [], privacySummary: null });
+    const targetDeptId = dept_id || selectedFaculty.dept_id;
+    const cycleSuffix = selectedCycle !== "all" ? `&cycle=${encodeURIComponent(selectedCycle)}` : "";
+    const cycleQueryOnly = selectedCycle !== "all" ? `?cycle=${encodeURIComponent(selectedCycle)}` : "";
     try {
-      const res = await apiClient.get(`/faculty/assigned/${encodeURIComponent(selectedFaculty.faculty_id)}?dept=${dept_id}`, { withCredentials: true });
+      const [res, analyticsRes, trendsRes, notesRes, remarksRes] = await Promise.all([
+        apiClient.get(`/faculty/assigned/${encodeURIComponent(selectedFaculty.faculty_id)}?dept=${targetDeptId}${cycleSuffix}`, { withCredentials: true }),
+        apiClient.get(`/faculty-analytics/${encodeURIComponent(selectedFaculty.faculty_id)}${cycleQueryOnly}`, { withCredentials: true }),
+        apiClient.get(`/faculty-analytics/${encodeURIComponent(selectedFaculty.faculty_id)}/cycle-trends`, { withCredentials: true }).catch(() => ({ data: null })),
+        apiClient.get(`/department/notes/${encodeURIComponent(selectedFaculty.faculty_id)}`, { withCredentials: true }),
+        targetDeptId
+          ? apiClient.get(`/department/remarks/${encodeURIComponent(targetDeptId)}`, {
+              params: { faculty_id: selectedFaculty.faculty_id, cycle: selectedCycle },
+              withCredentials: true
+            }).catch(() => ({ data: {} }))
+          : Promise.resolve({ data: {} })
+      ]);
       setAssignedSubjects(res.data);
-      
-      const analyticsRes = await apiClient.get(`/faculty-analytics/${encodeURIComponent(selectedFaculty.faculty_id)}`, { withCredentials: true });
       setFacultyAnalytics(analyticsRes.data);
-      
-      const notesRes = await apiClient.get(`/department/notes/${encodeURIComponent(selectedFaculty.faculty_id)}`, { withCredentials: true });
+      setCycleTrends(trendsRes.data);
       setFacultyNotes(notesRes.data);
+      setQualitativeFeedback({
+        sectionRemarks: remarksRes.data?.sectionRemarks || [],
+        facultyRemarks: remarksRes.data?.facultyRemarks || [],
+        privacySummary: remarksRes.data?.privacySummary || null
+      });
     } catch (err) { 
       toast.error(`Load Error: ${err.message}`); 
     } finally {
       setIsLoadingData(false);
+    }
+  };
+
+  const handleQuickExportExcel = async () => {
+    if (!selectedFaculty) return;
+    try {
+      setExportingExcel(true);
+      await exportFacultyAppraisalExcel({
+        facultyProfile: {
+          ...selectedFaculty,
+          ...(facultyAnalytics?.profile || {}),
+          designation: selectedFaculty.position || facultyAnalytics?.profile?.designation || "Faculty",
+          dept_name: deptName || selectedFaculty.dept_id
+        },
+        analytics: facultyAnalytics || {},
+        cycleTrends,
+        assignedSubjects,
+        deptName: deptName || selectedFaculty.dept_id,
+        includeCharts: true
+      });
+      toast.success(`Appraisal Excel for ${selectedFaculty.name} downloaded`);
+    } catch (err) {
+      console.error("Quick faculty Excel export error:", err);
+      toast.error("Failed to generate faculty appraisal Excel");
+    } finally {
+      setExportingExcel(false);
     }
   };
 
@@ -149,6 +203,9 @@ export default function FacultyProfile({
       if (sem && section) {
         url += `&sem=${encodeURIComponent(sem)}&section=${encodeURIComponent(section)}`;
       }
+      if (selectedCycle !== "all") {
+        url += `&cycle=${encodeURIComponent(selectedCycle)}`;
+      }
       const res = await apiClient.get(url, { withCredentials: true });
       const formattedData = res.data.map(item => ({
         name: `Q${item.question_id}`,
@@ -185,6 +242,15 @@ export default function FacultyProfile({
       toast.error(err.response?.data?.message || err.response?.data?.error || "Error assigning subject");
     }
   };
+
+  const liveAvgNum = parseFloat(facultyAnalytics?.avgRating);
+  const hasLiveAvg = (facultyAnalytics?.totalFeedback || 0) > 0 && !isNaN(liveAvgNum) && liveAvgNum > 0;
+  const displayAvgRating = facultyAnalytics
+    ? (hasLiveAvg ? liveAvgNum.toFixed(2) : "N/A")
+    : (selectedCycle === "all" && selectedFaculty?.avgRating ? selectedFaculty.avgRating : "...");
+  const configuredCyclesCount = cycleTrends?.configuredTotalCycles || 4;
+  const visibleCycles = (cycleTrends?.cycles || []).slice(0, configuredCyclesCount);
+  const activeCycleMeta = selectedCycle !== "all" ? visibleCycles.find((c) => String(c.cycle) === String(selectedCycle)) : null;
 
   return (
     <div className="flex-col gap-md" style={{ width: "100%", animation: "fadeIn 0.3s" }}>
@@ -245,7 +311,32 @@ export default function FacultyProfile({
         <div className="flex-col" style={{ gap: "24px" }}>
           
           <div className="card faculty-profile-header-card" style={{ padding: "32px", display: "flex", alignItems: "center", borderRadius: "16px", background: "linear-gradient(to right, #ffffff, #f8fafc)", position: "relative" }}>
-            <div className="faculty-header-actions" style={{ position: "absolute", top: "16px", right: "16px", display: "flex", gap: "8px" }}>
+            <div className="faculty-header-actions" style={{ position: "absolute", top: "16px", right: "16px", display: "flex", alignItems: "center", gap: "8px" }}>
+              <button
+                type="button"
+                className="btn"
+                title="Export Individual Appraisal Excel Workbook (with Graphs)"
+                disabled={exportingExcel || isLoadingData}
+                onClick={handleQuickExportExcel}
+                style={{
+                  height: "34px",
+                  padding: "0 12px",
+                  borderRadius: "999px",
+                  display: "inline-flex",
+                  alignItems: "center",
+                  gap: "6px",
+                  border: "1px solid #BBF7D0",
+                  background: "#F0FDF4",
+                  color: "#15803D",
+                  fontSize: "12.5px",
+                  fontWeight: "700",
+                  cursor: exportingExcel || isLoadingData ? "not-allowed" : "pointer",
+                  transition: "all 0.15s ease"
+                }}
+              >
+                {exportingExcel ? <Loader2 size={14} className="spinner" /> : <FileSpreadsheet size={14} />}
+                <span>{exportingExcel ? "Exporting..." : "Export Excel"}</span>
+              </button>
               <button 
                 className="btn" 
                 title="Edit Profile"
@@ -295,6 +386,68 @@ export default function FacultyProfile({
             </div>
           </div>
 
+          {/* Cycle Filter Bar */}
+          <div className="card" style={{ padding: "14px 20px", borderRadius: "14px", display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: "12px" }}>
+            <div style={{ display: "flex", alignItems: "center", gap: "8px", fontSize: "13px", fontWeight: "700", color: "var(--navy)" }}>
+              <Layers size={16} color="var(--primary)" />
+              <span>Evaluation Cycle Filter:</span>
+            </div>
+            <div style={{ display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
+              <button
+                type="button"
+                onClick={() => setSelectedCycle("all")}
+                style={{
+                  padding: "6px 13px",
+                  borderRadius: "999px",
+                  fontSize: "12.5px",
+                  fontWeight: "700",
+                  cursor: "pointer",
+                  border: selectedCycle === "all" ? "1px solid var(--navy)" : "1px solid #CBD5E1",
+                  background: selectedCycle === "all" ? "var(--navy)" : "#F8FAFC",
+                  color: selectedCycle === "all" ? "#fff" : "#475569"
+                }}
+              >
+                All Cycles {cycleTrends?.summary?.overall_avg > 0 ? `(${Number(cycleTrends.summary.overall_avg).toFixed(2)})` : ""}
+              </button>
+              {visibleCycles.map((c) => {
+                const active = String(selectedCycle) === String(c.cycle);
+                return (
+                  <button
+                    key={c.cycle}
+                    type="button"
+                    onClick={() => setSelectedCycle(String(c.cycle))}
+                    style={{
+                      padding: "6px 13px",
+                      borderRadius: "999px",
+                      fontSize: "12.5px",
+                      fontWeight: "700",
+                      cursor: "pointer",
+                      border: active ? "1px solid var(--primary)" : "1px solid #CBD5E1",
+                      background: active ? "var(--primary)" : "#F8FAFC",
+                      color: active ? "#fff" : "#475569",
+                      display: "inline-flex",
+                      alignItems: "center",
+                      gap: "6px"
+                    }}
+                  >
+                    <span>C{c.cycle}: {c.name}</span>
+                    {c.has_data && (
+                      <span style={{
+                        fontSize: "11px",
+                        padding: "1px 6px",
+                        borderRadius: "999px",
+                        background: active ? "rgba(255,255,255,0.2)" : "#E2E8F0",
+                        color: active ? "#fff" : "#0F172A"
+                      }}>
+                        {Number(c.avg_rating).toFixed(2)}
+                      </span>
+                    )}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
           <div className="dash-grid-4">
             <div 
               className="card flex-col hoverable" 
@@ -305,11 +458,15 @@ export default function FacultyProfile({
                 <Star size={18} color="var(--primary)" />
               </div>
               <div>
-                <div style={{ fontSize: "12px", color: "var(--text-secondary)", fontWeight: "600", marginBottom: "4px" }}>Average Rating</div>
+                <div style={{ fontSize: "12px", color: "var(--text-secondary)", fontWeight: "600", marginBottom: "4px" }}>
+                  {activeCycleMeta ? `${activeCycleMeta.name} Rating` : "Average Rating"}
+                </div>
                 <div style={{ display: "flex", alignItems: "baseline", gap: "6px", justifyContent: "space-between" }}>
                   <div style={{ display: "flex", alignItems: "baseline", gap: "6px" }}>
-                    <div style={{ fontSize: "22px", fontWeight: "800", color: "var(--text-primary)", lineHeight: "1" }}>{selectedFaculty.avgRating}</div>
-                    <div style={{ fontSize: "12px", color: "var(--text-secondary)", fontWeight: "500" }}>/ 5</div>
+                    <div style={{ fontSize: "22px", fontWeight: "800", color: "var(--text-primary)", lineHeight: "1" }}>{displayAvgRating}</div>
+                    {displayAvgRating !== "N/A" && displayAvgRating !== "..." && (
+                      <div style={{ fontSize: "12px", color: "var(--text-secondary)", fontWeight: "500" }}>/ 5</div>
+                    )}
                   </div>
                   <div style={{ fontSize: "11px", color: "var(--primary)", fontWeight: "600" }}>View Breakdown →</div>
                 </div>
@@ -362,6 +519,100 @@ export default function FacultyProfile({
             </div>
           </div>
 
+          {/* Cycle-Wise Rating Progression Card */}
+          {visibleCycles.length > 0 && (
+            <div className="card" style={{ padding: "24px", borderRadius: "16px" }}>
+              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: "10px", marginBottom: "18px" }}>
+                <div style={{ display: "flex", alignItems: "center", gap: "10px" }}>
+                  <TrendingUp size={18} color="var(--primary)" />
+                  <div>
+                    <h3 style={{ margin: 0, fontSize: "17px", fontWeight: "700" }}>Cycle-Wise Rating Progression</h3>
+                    <p style={{ margin: "2px 0 0 0", color: "var(--text-secondary)", fontSize: "12.5px" }}>
+                      Click any cycle card to filter subject, question, and qualitative analytics by cycle.
+                    </p>
+                  </div>
+                </div>
+                {cycleTrends?.summary?.active_cycles_count >= 2 && (
+                  <span style={{
+                    padding: "4px 10px",
+                    borderRadius: "999px",
+                    fontSize: "12px",
+                    fontWeight: "700",
+                    background: cycleTrends.summary.net_improvement >= 0 ? "#ECFDF5" : "#FEF2F2",
+                    color: cycleTrends.summary.net_improvement >= 0 ? "#047857" : "#B91C1C"
+                  }}>
+                    Net Change: {cycleTrends.summary.net_improvement >= 0 ? "+" : ""}{cycleTrends.summary.net_improvement}
+                  </span>
+                )}
+              </div>
+
+              <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(150px, 1fr))", gap: "12px", marginBottom: (cycleTrends?.trendline || []).length >= 2 ? "18px" : "0" }}>
+                {visibleCycles.map((c, idx, arr) => {
+                  const isActive = String(selectedCycle) === String(c.cycle);
+                  const prevActive = arr.slice(0, idx).reverse().find((p) => p.has_data);
+                  const delta = c.has_data && prevActive ? Number((c.avg_rating - prevActive.avg_rating).toFixed(2)) : null;
+
+                  return (
+                    <div
+                      key={c.cycle}
+                      onClick={() => setSelectedCycle(isActive ? "all" : String(c.cycle))}
+                      style={{
+                        padding: "14px",
+                        borderRadius: "12px",
+                        border: isActive ? "2px solid var(--primary)" : "1px solid #E2E8F0",
+                        background: isActive ? "#EFF6FF" : "#F8FAFC",
+                        cursor: "pointer",
+                        transition: "all 0.15s"
+                      }}
+                    >
+                      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "6px" }}>
+                        <span style={{ fontSize: "11px", fontWeight: "800", color: "#475569", textTransform: "uppercase" }}>
+                          Cycle {c.cycle}
+                        </span>
+                        {delta !== null && (
+                          <span style={{
+                            fontSize: "10.5px",
+                            fontWeight: "800",
+                            padding: "2px 6px",
+                            borderRadius: "999px",
+                            background: delta >= 0 ? "#DCFCE7" : "#FEE2E2",
+                            color: delta >= 0 ? "#166534" : "#B91C1C"
+                          }}>
+                            {delta >= 0 ? "+" : ""}{delta}
+                          </span>
+                        )}
+                      </div>
+                      <div style={{ fontSize: "12.5px", fontWeight: "700", color: "var(--navy)", marginBottom: "6px" }}>{c.name}</div>
+                      <div style={{ fontSize: "20px", fontWeight: "800", color: c.has_data ? "var(--text-primary)" : "#94A3B8" }}>
+                        {c.has_data ? `${Number(c.avg_rating).toFixed(2)} / 5` : "N/A"}
+                      </div>
+                      <div style={{ fontSize: "11px", color: "#64748B", marginTop: "3px" }}>
+                        {c.total_feedback} rating{c.total_feedback === 1 ? "" : "s"}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+
+              {(cycleTrends?.trendline || []).length >= 2 && (
+                <div style={{ width: "100%", height: "160px" }}>
+                  <ResponsiveContainer width="100%" height="100%">
+                    <LineChart data={cycleTrends.trendline} margin={{ top: 10, right: 20, left: -15, bottom: 0 }}>
+                      <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="#E2E8F0" />
+                      <XAxis dataKey="cycle" axisLine={false} tickLine={false} tick={{ fontSize: 12, fill: "#64748B" }} />
+                      <YAxis domain={[0, 5]} axisLine={false} tickLine={false} tick={{ fontSize: 12, fill: "#64748B" }} />
+                      <Tooltip
+                        contentStyle={{ borderRadius: "8px", border: "none", boxShadow: "0 4px 6px -1px rgba(0,0,0,0.1)" }}
+                        formatter={(val) => [`${Number(val).toFixed(2)} / 5.00`, "Cycle Avg"]}
+                      />
+                      <Line type="monotone" dataKey="rating" stroke="#1E3A8A" strokeWidth={3} dot={{ r: 5, fill: "#D97706", stroke: "#fff", strokeWidth: 2 }} activeDot={{ r: 7 }} />
+                    </LineChart>
+                  </ResponsiveContainer>
+                </div>
+              )}
+            </div>
+          )}
+
           <div className="card faculty-assigned-card" style={{ padding: "32px", borderRadius: "16px" }}>
             <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "24px" }}>
               <div>
@@ -370,10 +621,10 @@ export default function FacultyProfile({
               </div>
             </div>
 
-            {assignedSubjects.length > 0 && (
+            {assignedSubjects.some(s => s.avg_rating != null && parseFloat(s.avg_rating) > 0) && (
               <div style={{ width: "100%", height: "200px", marginBottom: "24px" }}>
                 <ResponsiveContainer width="100%" height="100%">
-                  <BarChart data={assignedSubjects.filter(s => s.avg_rating != null)} margin={{ top: 10, right: 10, left: -20, bottom: 0 }}>
+                  <BarChart data={assignedSubjects.filter(s => s.avg_rating != null && parseFloat(s.avg_rating) > 0)} margin={{ top: 10, right: 10, left: -20, bottom: 0 }}>
                     <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="#E2E8F0" />
                     <XAxis dataKey="course_code" axisLine={false} tickLine={false} tick={{ fontSize: 12, fill: "#64748B" }} dy={10} />
                     <YAxis domain={[0, 5]} axisLine={false} tickLine={false} tick={{ fontSize: 12, fill: "#64748B" }} />
@@ -406,13 +657,16 @@ export default function FacultyProfile({
               />
             ) : (
               <div className="flex-col" style={{ gap: "12px" }}>
-                {assignedSubjects.map((sub, idx) => (
+                {assignedSubjects.map((sub, idx) => {
+                  const subRatingNum = parseFloat(sub.avg_rating);
+                  const hasSubRating = sub.avg_rating != null && !isNaN(subRatingNum) && subRatingNum > 0;
+                  return (
                   <div key={idx} className="flex-col" style={{ border: "1px solid var(--border-color)", background: "#fff", borderRadius: "12px", overflow: "hidden" }}>
                     <div 
-                      className={`hoverable faculty-subject-item ${sub.avg_rating ? 'clickable-card' : ''}`} 
-                      style={{ display: "flex", justifyContent: "space-between", alignItems: "center", padding: "16px 20px", position: "relative", cursor: sub.avg_rating ? "pointer" : "default" }}
+                      className={`hoverable faculty-subject-item ${hasSubRating ? 'clickable-card' : ''}`} 
+                      style={{ display: "flex", justifyContent: "space-between", alignItems: "center", padding: "16px 20px", position: "relative", cursor: hasSubRating ? "pointer" : "default" }}
                       onClick={() => {
-                        if (sub.avg_rating) handleToggleGraph(sub.course_id, sub.course_code, sub.sem, sub.section);
+                        if (hasSubRating) handleToggleGraph(sub.course_id, sub.course_code, sub.sem, sub.section);
                       }}
                     >
                       <div style={{ position: "absolute", left: 0, top: 0, bottom: 0, width: "4px", background: "var(--primary)" }}></div>
@@ -435,17 +689,35 @@ export default function FacultyProfile({
 
                       <div style={{ display: "flex", alignItems: "center", gap: "24px" }}>
                         <div style={{ display: "flex", alignItems: "center", gap: "6px" }}>
-                          <Star size={18} color="#F59E0B" fill={sub.avg_rating ? "#F59E0B" : "none"} />
-                          <span style={{ fontSize: "16px", fontWeight: "800", color: "var(--text-primary)" }}>
-                            {sub.avg_rating ? parseFloat(sub.avg_rating).toFixed(1) : "N/A"}
+                          <Star size={18} color="#F59E0B" fill={hasSubRating ? "#F59E0B" : "none"} />
+                          <span style={{ fontSize: "16px", fontWeight: "800", color: hasSubRating ? "var(--text-primary)" : "#94A3B8" }}>
+                            {hasSubRating ? subRatingNum.toFixed(2) : "N/A"}
                           </span>
                         </div>
                       </div>
                     </div>
                   </div>
-                ))}
+                  );
+                })}
               </div>
             )}
+          </div>
+
+          <div className="card" style={{ padding: "32px", borderRadius: "16px", marginTop: "24px" }}>
+            <div style={{ marginBottom: "20px" }}>
+              <h3 style={{ margin: 0, fontSize: "18px", fontWeight: "700" }}>Qualitative Student Feedback (HOD Only)</h3>
+              <p style={{ margin: "4px 0 0 0", color: "var(--text-secondary)", fontSize: "13px" }}>
+                PII-masked section triggers and overall student observations across evaluation cycles.
+              </p>
+            </div>
+            <FacultyQualitativeCard
+              mode="both"
+              showFacultyHeader={false}
+              sectionRemarks={qualitativeFeedback.sectionRemarks}
+              facultyRemarks={qualitativeFeedback.facultyRemarks}
+              privacySummary={qualitativeFeedback.privacySummary}
+              loading={isLoadingData}
+            />
           </div>
         </div>
 
@@ -549,6 +821,7 @@ export default function FacultyProfile({
         expandedGraphId={expandedGraphId}
         setExpandedGraphId={setExpandedGraphId}
         graphData={graphData}
+        selectedCycle={selectedCycle}
       />
 
       <EditFacultyModal
@@ -572,6 +845,7 @@ export default function FacultyProfile({
         setShowOverallAnalyticsModal={setShowOverallAnalyticsModal}
         selectedFaculty={selectedFaculty}
         facultyAnalytics={facultyAnalytics}
+        selectedCycle={selectedCycle}
       />
 
       <ConfirmModal

@@ -1,7 +1,20 @@
 import { Star, AlertCircle } from "lucide-react";
 
-export default function OverallAnalyticsModal({ showOverallAnalyticsModal, setShowOverallAnalyticsModal, selectedFaculty, facultyAnalytics }) {
+export default function OverallAnalyticsModal({
+  showOverallAnalyticsModal,
+  setShowOverallAnalyticsModal,
+  selectedFaculty,
+  facultyAnalytics,
+  selectedCycle = "all"
+}) {
   if (!showOverallAnalyticsModal) return null;
+
+  const liveNum = parseFloat(facultyAnalytics?.avgRating);
+  const hasLive = (facultyAnalytics?.totalFeedback || 0) > 0 && !isNaN(liveNum) && liveNum > 0;
+  const resolvedAvg = facultyAnalytics
+    ? (hasLive ? liveNum.toFixed(2) : "N/A")
+    : (selectedFaculty?.avgRating || "N/A");
+  const cycleBadge = selectedCycle && selectedCycle !== "all" ? `Cycle ${selectedCycle}` : "All Cycles";
 
   return (
     <div className="modal-overlay" onClick={() => setShowOverallAnalyticsModal(false)} style={{ position: "fixed", top: 0, left: 0, right: 0, bottom: 0, background: "rgba(15, 23, 42, 0.5)", backdropFilter: "blur(8px)", zIndex: 100000, display: "flex", justifyContent: "center", alignItems: "center", animation: "fadeIn 0.2s" }}>
@@ -14,7 +27,7 @@ export default function OverallAnalyticsModal({ showOverallAnalyticsModal, setSh
             </div>
             <div>
               <h3 style={{ margin: 0, fontSize: "20px", fontWeight: "800", color: "var(--text-primary)" }}>Overall Performance Analysis</h3>
-              <p style={{ margin: "4px 0 0 0", fontSize: "14px", color: "var(--text-secondary)" }}>Deep dive across all assigned subjects for {selectedFaculty?.name}</p>
+              <p style={{ margin: "4px 0 0 0", fontSize: "14px", color: "var(--text-secondary)" }}>Deep dive across all assigned subjects for {selectedFaculty?.name} • <strong>{cycleBadge}</strong></p>
             </div>
           </div>
           <button className="btn" onClick={() => setShowOverallAnalyticsModal(false)} style={{ background: "transparent", border: "none", color: "var(--text-secondary)", cursor: "pointer", padding: "8px" }}>✕</button>
@@ -24,9 +37,11 @@ export default function OverallAnalyticsModal({ showOverallAnalyticsModal, setSh
           
           <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "8px" }}>
             <div>
-              <div style={{ fontSize: "14px", color: "var(--text-secondary)", fontWeight: "600", textTransform: "uppercase", letterSpacing: "0.5px" }}>Total Average Rating</div>
+              <div style={{ fontSize: "14px", color: "var(--text-secondary)", fontWeight: "600", textTransform: "uppercase", letterSpacing: "0.5px" }}>
+                Total Average Rating ({cycleBadge})
+              </div>
               <div style={{ fontSize: "36px", fontWeight: "800", color: "var(--text-primary)", display: "flex", alignItems: "baseline", gap: "8px" }}>
-                {selectedFaculty.avgRating} <span style={{ fontSize: "16px", color: "var(--text-secondary)", fontWeight: "600" }}>/ 5</span>
+                {resolvedAvg} {resolvedAvg !== "N/A" && <span style={{ fontSize: "16px", color: "var(--text-secondary)", fontWeight: "600" }}>/ 5</span>}
               </div>
             </div>
           </div>
