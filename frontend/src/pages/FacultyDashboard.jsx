@@ -140,7 +140,7 @@ export default function FacultyDashboard() {
         </div>
 
         {/* Skeleton Charts Grid */}
-        <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '24px' }}>
+        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 300px), 1fr))', gap: '24px' }}>
           <div className="card" style={{ padding: '28px', height: '340px' }}>
             <div className="skeleton" style={{ height: '20px', width: '160px', borderRadius: '6px', marginBottom: '20px' }} />
             <div className="skeleton" style={{ height: '240px', width: '100%', borderRadius: '12px' }} />

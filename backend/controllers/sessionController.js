@@ -151,7 +151,8 @@ const createSession = async (req, res) => {
 const getSessions = async (req, res) => {
   try {
     const dept_id = req.session.dept_id || req.query.dept || req.query.dept_id;
-    const cacheKey = `sessions:dept:${dept_id || 'ALL'}`;
+    const normalizedDept = dept_id ? String(dept_id).trim().toUpperCase() : 'ALL';
+    const cacheKey = `sessions:dept:${normalizedDept}`;
 
     // Micro-cache check (30s TTL): prevents pounding TiDB when multiple tabs/coordinators query
     const cached = cacheService.get(cacheKey);
@@ -162,7 +163,7 @@ const getSessions = async (req, res) => {
     
     const query = db('global_sessions as s');
     if (dept_id) {
-      query.where({ 's.dept_id': dept_id });
+      query.where({ 's.dept_id': normalizedDept });
     }
     query.where(function() {
       this.where('s.is_archived', 0).orWhereNull('s.is_archived');
@@ -173,39 +174,66 @@ const getSessions = async (req, res) => {
         's.session_id', 's.sem', 's.section', 's.status', 's.dept_id',
         's.current_cycle', 's.total_cycles',
         's.cycle_1_ended_at', 's.cycle_2_ended_at', 's.cycle_3_ended_at', 's.cycle_4_ended_at',
-        db.raw("DATE_FORMAT(s.created_at, '%Y-%m-%d %H:%i:%s') AS created_at"),
-        db.raw(`(
-          SELECT COUNT(*) FROM global_students st 
-          WHERE UPPER(st.dept_id) = UPPER(s.dept_id) 
-            AND st.sem = s.sem 
-            AND UPPER(TRIM(st.section)) = UPPER(TRIM(s.section))
-        ) as total_students`),
-        db.raw(`(
-          SELECT COUNT(DISTINCT student_usn) FROM global_student_cycle_submissions csub
-          WHERE csub.session_id = s.session_id AND csub.cycle_number = COALESCE(s.current_cycle, 1)
-        ) as completed_students_current_cycle`),
-        db.raw(`(
-          SELECT COALESCE(
-            NULLIF((SELECT COUNT(*) FROM global_students st WHERE st.session_id = s.session_id AND st.feedback_given = 'done'), 0),
-            (SELECT COALESCE(MAX(ROUND(sc.ratings_count / NULLIF((SELECT COUNT(*) FROM global_feedback_questions q WHERE UPPER(q.dept_id) = UPPER(s.dept_id)), 0))), 0)
-             FROM global_faculty_scorecards sc WHERE sc.session_id = s.session_id AND UPPER(sc.dept_id) = UPPER(s.dept_id)),
-            0
-          )
-        ) as completed_students`)
+        db.raw("DATE_FORMAT(s.created_at, '%Y-%m-%d %H:%i:%s') AS created_at")
       )
       .orderBy('s.status', 'desc')
       .orderBy('s.created_at', 'desc');
 
+    if (!sessions || sessions.length === 0) {
+      cacheService.set(cacheKey, [], 30);
+      res.setHeader('X-Cache-Status', 'MISS');
+      return res.json([]);
+    }
+
+    const sessionIds = sessions.map(s => s.session_id);
+    const deptIds = [...new Set(sessions.map(s => String(s.dept_id || '').trim()).filter(Boolean))];
+
+    // Run batched aggregate queries in parallel instead of 4 correlated subqueries per session row
+    const studentCountQuery = db('global_students')
+      .select('dept_id', 'sem', 'section')
+      .count('* as cnt')
+      .groupBy('dept_id', 'sem', 'section');
+    if (dept_id) {
+      studentCountQuery.where({ dept_id: normalizedDept });
+    } else if (deptIds.length > 0) {
+      studentCountQuery.whereIn('dept_id', deptIds);
+    }
+
+    const cycleSubQuery = db('global_student_cycle_submissions')
+      .select('session_id', 'cycle_number')
+      .countDistinct('student_usn as cnt')
+      .whereIn('session_id', sessionIds)
+      .groupBy('session_id', 'cycle_number');
+
+    const [studentCountRows, cycleSubRows] = await Promise.all([
+      studentCountQuery,
+      cycleSubQuery
+    ]);
+
+    const studentCountMap = new Map();
+    for (const row of studentCountRows || []) {
+      const key = `${String(row.dept_id || '').trim().toUpperCase()}|${row.sem}|${String(row.section || '').trim().toUpperCase()}`;
+      studentCountMap.set(key, (studentCountMap.get(key) || 0) + (parseInt(row.cnt, 10) || 0));
+    }
+
+    const cycleSubMap = new Map();
+    for (const row of cycleSubRows || []) {
+      const key = `${row.session_id}|${row.cycle_number}`;
+      cycleSubMap.set(key, parseInt(row.cnt, 10) || 0);
+    }
+
     const enriched = sessions.map(s => {
-      const total = parseInt(s.total_students, 10) || 0;
-      const cycleCompleted = parseInt(s.completed_students_current_cycle, 10);
-      const completed = !isNaN(cycleCompleted) && s.completed_students_current_cycle !== null ? cycleCompleted : (parseInt(s.completed_students, 10) || 0);
+      const currentCycle = s.current_cycle || 1;
+      const studentKey = `${String(s.dept_id || '').trim().toUpperCase()}|${s.sem}|${String(s.section || '').trim().toUpperCase()}`;
+      const total = studentCountMap.get(studentKey) || 0;
+      const completed = cycleSubMap.get(`${s.session_id}|${currentCycle}`) || 0;
       const turnout_pct = total > 0 ? parseFloat(((completed / total) * 100).toFixed(1)) : 0;
       return {
         ...s,
-        current_cycle: s.current_cycle || 1,
+        current_cycle: currentCycle,
         total_cycles: s.total_cycles || 4,
         total_students: total,
+        completed_students_current_cycle: completed,
         completed_students: completed,
         turnout_pct
       };
@@ -250,6 +278,32 @@ const endSession = async (req, res) => {
   }
 };
 
+/**
+ * Patch a toggled session's status inside warm session-list cache entries
+ * so subsequent dashboard/tab reads stay a RAM HIT instead of hitting the DB.
+ */
+function patchSessionStatusInCache(sessionId, deptId, newStatus) {
+  const cleanDept = String(deptId || '').trim();
+  const candidateKeys = new Set([
+    'sessions:dept:ALL',
+    ...(cleanDept ? [
+      `sessions:dept:${cleanDept}`,
+      `sessions:dept:${cleanDept.toUpperCase()}`,
+      `sessions:dept:${cleanDept.toLowerCase()}`
+    ] : [])
+  ]);
+
+  for (const key of candidateKeys) {
+    const cachedList = cacheService.get(key);
+    if (Array.isArray(cachedList)) {
+      const updated = cachedList.map(item =>
+        item.session_id === sessionId ? { ...item, status: newStatus } : item
+      );
+      cacheService.set(key, updated, 30);
+    }
+  }
+}
+
 //=========================================================
 // Toggle session status (Active <-> Inactive)
 //=========================================================
@@ -258,11 +312,13 @@ const toggleSessionStatus = async (req, res) => {
   const dept_id = req.session.dept_id || req.body?.dept_id || req.query?.dept_id;
 
   try {
-    const sessionQuery = db('global_sessions').where({ session_id });
-    if (dept_id) sessionQuery.andWhereRaw('UPPER(dept_id) = ?', [String(dept_id).trim().toUpperCase()]);
-    const session = await sessionQuery.first();
+    const session = await db('global_sessions').where({ session_id }).first();
 
     if (!session) {
+      return res.status(404).json({ error: "Session not found" });
+    }
+
+    if (dept_id && String(session.dept_id || '').trim().toUpperCase() !== String(dept_id).trim().toUpperCase()) {
       return res.status(404).json({ error: "Session not found" });
     }
 
@@ -272,11 +328,15 @@ const toggleSessionStatus = async (req, res) => {
 
     const newStatus = session.status === 'active' ? 'inactive' : 'active';
 
-    // If activating, verify no other active session exists for this sem and section
+    // If activating, verify no other active session exists for this sem and section using indexed columns
     if (newStatus === 'active') {
       const conflicting = await db('global_sessions')
-        .whereRaw('UPPER(dept_id) = ? AND sem = ? AND UPPER(TRIM(section)) = ? AND status = ?', 
-          [session.dept_id.toUpperCase(), session.sem, String(session.section).trim().toUpperCase(), 'active'])
+        .where({
+          dept_id: session.dept_id,
+          sem: session.sem,
+          section: String(session.section || '').trim().toUpperCase(),
+          status: 'active'
+        })
         .where(function() {
           this.where('is_archived', 0).orWhereNull('is_archived');
         })
@@ -294,11 +354,7 @@ const toggleSessionStatus = async (req, res) => {
       .where({ session_id, dept_id: session.dept_id })
       .update({ status: newStatus });
 
-    if (req.session?.role === 'department') {
-      await logActivity(req, session.dept_id, 'UPDATE', 'SESSION', `Toggled session ${session_id} to ${newStatus}`);
-    }
-
-    cacheService.delPattern('sessions:*');
+    patchSessionStatusInCache(session_id, session.dept_id, newStatus);
     cacheService.delPattern('questions:session:*');
 
     // Real-time WebSocket broadcast to all connected student & admin clients
@@ -311,6 +367,13 @@ const toggleSessionStatus = async (req, res) => {
         section: session.section,
         status: newStatus
       });
+    }
+
+    // Fire-and-forget audit log so remote DB insert does not block toggle latency
+    if (req.session?.role === 'department') {
+      Promise.resolve(
+        logActivity(req, session.dept_id, 'UPDATE', 'SESSION', `Toggled session ${session_id} to ${newStatus}`)
+      ).catch(logErr => console.error('Async toggleSessionStatus logActivity error:', logErr.message));
     }
 
     res.json({ success: true, session_id, status: newStatus, message: `Session status changed to ${newStatus}` });

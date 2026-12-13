@@ -370,7 +370,7 @@ export default function SessionExportModal({
                 {/* KPI Grid */}
                 <div style={{
                   display: "grid",
-                  gridTemplateColumns: "1fr 1fr",
+                  gridTemplateColumns: "repeat(auto-fit, minmax(min(100%, 200px), 1fr))",
                   gap: "12px",
                   paddingTop: "8px",
                   borderTop: "1px solid #E2E8F0"
@@ -769,7 +769,7 @@ export default function SessionExportModal({
               </div>
 
               {/* Export Format Action Cards */}
-              <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "12px", marginTop: "4px" }}>
+              <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(min(100%, 190px), 1fr))", gap: "12px", marginTop: "4px" }}>
                 {/* PDF Button */}
                 <button
                   onClick={handleExportPdf}

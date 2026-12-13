@@ -592,8 +592,8 @@ export default function AdminDepartments() {
                     </div>
                   </div>
 
-                  {/* D. Stats Overview (3 Column Frosted Chips) */}
-                  <div style={{ padding: "0 20px 20px 20px", display: "grid", gridTemplateColumns: "repeat(3, 1fr)", gap: "10px" }}>
+                  {/* D. Stats Overview (Responsive Frosted Chips) */}
+                  <div style={{ padding: "0 20px 20px 20px", display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(92px, 1fr))", gap: "10px" }}>
                     <div className="stat-chip" style={{ background: "#F8FAFC", border: "1px solid #E2E8F0", borderRadius: "12px", padding: "12px 6px", display: "flex", flexDirection: "column", alignItems: "center", gap: "4px", transition: "all 0.2s" }}>
                       <span style={{ color: "#64748B", fontSize: "11px", fontWeight: "600", display: "flex", alignItems: "center", gap: "4px" }}>
                         <Users size={13} color="#64748B" /> Students

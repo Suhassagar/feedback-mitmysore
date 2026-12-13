@@ -3,6 +3,8 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 let mockSessions = [];
 let mockScorecards = [];
 let mockStudents = [];
+let mockStudentGroupCounts = [];
+let mockCycleSubCounts = [];
 let capturedSocketEvents = [];
 let totalTrxCalls = 0;
 let mockTrxCommitCalled = false;
@@ -23,6 +25,18 @@ const createMockQueryBuilder = (tableName) => {
       return builder;
     }),
     whereNot: vi.fn(function () {
+      return builder;
+    }),
+    whereIn: vi.fn(function () {
+      return builder;
+    }),
+    count: vi.fn(function () {
+      return builder;
+    }),
+    countDistinct: vi.fn(function () {
+      return builder;
+    }),
+    groupBy: vi.fn(function () {
       return builder;
     }),
     andWhere: vi.fn(function (condition) {
@@ -72,13 +86,23 @@ const createMockQueryBuilder = (tableName) => {
       return 1;
     }),
     insert: vi.fn(async () => [1]),
-    select: vi.fn(async () => {
-      if (tableName === 'global_sessions' || tableName === 'global_sessions as s') {
-        return mockSessions;
-      }
-      return [];
+    select: vi.fn(function () {
+      return builder;
     }),
-    orderBy: vi.fn().mockReturnThis()
+    orderBy: vi.fn(function () {
+      return builder;
+    }),
+    then: function (resolve, reject) {
+      let rows = [];
+      if (tableName === 'global_sessions' || tableName === 'global_sessions as s') {
+        rows = mockSessions.filter(s => !s.is_archived && s.status !== 'archived');
+      } else if (tableName === 'global_students') {
+        rows = mockStudentGroupCounts;
+      } else if (tableName === 'global_student_cycle_submissions') {
+        rows = mockCycleSubCounts;
+      }
+      return Promise.resolve(rows).then(resolve, reject);
+    }
   };
 
   return builder;
@@ -105,8 +129,10 @@ require.cache[require.resolve('../config/db')] = {
 };
 
 const logger = require('../utils/logger');
-logger.logActivity = vi.fn(async () => {});
+const logActivitySpy = vi.fn(async () => {});
+logger.logActivity = logActivitySpy;
 
+const cacheService = require('../services/cacheService');
 const sessionController = require('../controllers/sessionController');
 const feedbackController = require('../controllers/feedbackController');
 
@@ -126,7 +152,12 @@ describe('Session Lifecycle, Inactive Guard & Two-Stage Archival Suite', () => {
     mockStudents = [
       { usn: '4MH21CS001', dept_id: 'CSE', session_id: 'SESS_ACTIVE_1', feedback_given: 'pending' }
     ];
+    mockStudentGroupCounts = [];
+    mockCycleSubCounts = [];
     capturedSocketEvents = [];
+    cacheService.flush();
+    logActivitySpy.mockReset();
+    logActivitySpy.mockImplementation(async () => {});
     deletedFromTables = [];
     totalTrxCalls = 0;
     mockTrxCommitCalled = false;
@@ -296,5 +327,89 @@ describe('Session Lifecycle, Inactive Guard & Two-Stage Archival Suite', () => {
     expect(deletedFromTables).toContain('global_section_remarks');
     expect(deletedFromTables).toContain('global_submission_deadletter');
     expect(deletedFromTables).toContain('global_sessions');
+  });
+
+  it('6. Toggle Optimization: Updates warm session cache in place and responds without waiting on slow logActivity', async () => {
+    cacheService.set('sessions:dept:CSE', [
+      { session_id: 'SESS_ACTIVE_1', status: 'active', dept_id: 'CSE' }
+    ], 30);
+    cacheService.set('sessions:dept:ALL', [
+      { session_id: 'SESS_ACTIVE_1', status: 'active', dept_id: 'CSE' }
+    ], 30);
+    cacheService.set('questions:session:SESS_ACTIVE_1', [{ question_id: 1 }], 60);
+
+    // Simulate a slow remote TiDB audit-log insert (150ms)
+    let logFinished = false;
+    logActivitySpy.mockImplementation(() => new Promise(resolve => {
+      setTimeout(() => {
+        logFinished = true;
+        resolve();
+      }, 150);
+    }));
+
+    const req = {
+      params: { id: 'SESS_ACTIVE_1' },
+      session: { role: 'department', dept_id: 'CSE' },
+      app: { get: vi.fn((name) => name === 'io' ? mockIo : null) }
+    };
+    const res = {
+      statusCode: 200,
+      status(code) { this.statusCode = code; return this; },
+      json(data) { this.body = data; return this; }
+    };
+
+    await sessionController.toggleSessionStatus(req, res);
+
+    expect(res.statusCode).toBe(200);
+    expect(res.body.status).toBe('inactive');
+    // Response returned before slow audit insert completed
+    expect(logFinished).toBe(false);
+    expect(logActivitySpy).toHaveBeenCalledTimes(1);
+
+    // Warm session cache entries were patched in place instead of wiped
+    expect(cacheService.get('sessions:dept:CSE')[0].status).toBe('inactive');
+    expect(cacheService.get('sessions:dept:ALL')[0].status).toBe('inactive');
+    // Question cache for sessions was invalidated
+    expect(cacheService.get('questions:session:SESS_ACTIVE_1')).toBeUndefined();
+  });
+
+  it('7. getSessions Batched Aggregation: Computes turnout from grouped queries and serves warm cache hits', async () => {
+    mockSessions[0].current_cycle = 2;
+    mockStudentGroupCounts = [
+      { dept_id: 'cse ', sem: 5, section: ' a ', cnt: 10 },
+      { dept_id: 'CSE', sem: 5, section: 'A', cnt: 5 }
+    ];
+    mockCycleSubCounts = [
+      { session_id: 'SESS_ACTIVE_1', cycle_number: 2, cnt: 6 },
+      { session_id: 'SESS_ACTIVE_1', cycle_number: 1, cnt: 15 }
+    ];
+
+    const createRes = () => ({
+      statusCode: 200,
+      headers: {},
+      setHeader(k, v) { this.headers[k] = v; },
+      status(code) { this.statusCode = code; return this; },
+      json(data) { this.body = data; return this; }
+    });
+
+    const req = {
+      session: { role: 'department', dept_id: 'CSE' },
+      query: { dept: 'CSE' }
+    };
+
+    const res1 = createRes();
+    await sessionController.getSessions(req, res1);
+
+    expect(res1.statusCode).toBe(200);
+    expect(res1.headers['X-Cache-Status']).toBe('MISS');
+    const sess1 = res1.body.find(s => s.session_id === 'SESS_ACTIVE_1');
+    expect(sess1.total_students).toBe(15);
+    expect(sess1.completed_students).toBe(6);
+    expect(sess1.turnout_pct).toBe(40);
+
+    const res2 = createRes();
+    await sessionController.getSessions(req, res2);
+    expect(res2.statusCode).toBe(200);
+    expect(res2.headers['X-Cache-Status']).toBe('HIT');
   });
 });
