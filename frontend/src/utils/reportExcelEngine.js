@@ -417,8 +417,9 @@ function finalizeSheet(
   { colCount, freezeRow = null, autoFilter = null, landscape = true, colOverrides = {} }
 ) {
   autoFitSheetColumns(ws, colCount, colOverrides);
-  if (freezeRow) {
-    ws.views = [{ state: "frozen", ySplit: freezeRow, showGridLines: true }];
+  const safeFreeze = freezeRow && freezeRow > 0 ? (freezeRow <= 15 ? freezeRow : 3) : null;
+  if (safeFreeze) {
+    ws.views = [{ state: "frozen", ySplit: safeFreeze, showGridLines: true }];
   } else {
     ws.views = [{ showGridLines: true }];
   }
@@ -896,7 +897,7 @@ export const exportDepartmentConsolidatedExcel = async ({
 
   finalizeSheet(wsExec, {
     colCount: 11,
-    freezeRow: execHeaderRow,
+    freezeRow: 3,
     autoFilter: { from: `A${execHeaderRow}`, to: `G${execDataEnd}` },
     colOverrides: { 1: 12, 2: 34, 3: 18, 4: 10, 5: 10, 6: 12, 7: 14, 8: 12, 9: 14, 10: 11, 11: 15 }
   });
@@ -926,6 +927,7 @@ export const exportDepartmentConsolidatedExcel = async ({
 
     finalizeSheet(wsFacSec, {
       colCount: 11,
+      freezeRow: 3,
       colOverrides: { 1: 9, 2: 38, 3: 8, 4: 8, 5: 8, 6: 8, 7: 8, 8: 12, 9: 14, 10: 11, 11: 15 }
     });
   }
@@ -1390,7 +1392,6 @@ export const exportFacultyAppraisalExcel = async ({
   const dashCourseHdr = wsDash.getRow(rIdx);
   dashCourseHdr.values = ["#", "Course Code", "Course Title", "Sem / Sec", "Responses", "Mean Rating", "Status"];
   styleHeaderRow(dashCourseHdr, 7);
-  const dashHdrRow = rIdx;
   rIdx += 1;
 
   const dashStart = rIdx;
@@ -1457,7 +1458,7 @@ export const exportFacultyAppraisalExcel = async ({
 
   finalizeSheet(wsDash, {
     colCount: 11,
-    freezeRow: dashHdrRow,
+    freezeRow: 3,
     colOverrides: { 1: 12, 2: 34, 3: 24, 4: 12, 5: 12, 6: 13, 7: 14, 8: 12, 9: 14, 10: 11, 11: 15 }
   });
 
@@ -1901,7 +1902,7 @@ export const exportSessionConsolidatedExcel = async ({
 
   finalizeSheet(wsExec, {
     colCount: 11,
-    freezeRow: execHdrRow,
+    freezeRow: 3,
     autoFilter: sortedFaculties.length > 0 ? { from: `A${execHdrRow}`, to: `G${execEnd}` } : null,
     colOverrides: { 1: 12, 2: 34, 3: 18, 4: 26, 5: 12, 6: 13, 7: 15, 8: 12, 9: 14, 10: 11, 11: 15 }
   });
@@ -1914,7 +1915,6 @@ export const exportSessionConsolidatedExcel = async ({
     colCount: 11
   });
 
-  const firstHeaderRow = stIdx;
   if (sortedFaculties.length === 0) {
     const emptyRow = wsStack.getRow(stIdx);
     emptyRow.values = ["No faculty section data found for this session."];
@@ -1939,7 +1939,7 @@ export const exportSessionConsolidatedExcel = async ({
 
   finalizeSheet(wsStack, {
     colCount: 11,
-    freezeRow: firstHeaderRow > 1 ? firstHeaderRow - 1 : null,
+    freezeRow: 3,
     colOverrides: { 1: 9, 2: 38, 3: 8, 4: 8, 5: 8, 6: 8, 7: 8, 8: 12, 9: 14, 10: 11, 11: 15 }
   });
 

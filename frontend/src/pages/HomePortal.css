@@ -1,9 +1,11 @@
 /* HomePortal.css - Split Screen Layout */
 .home-split-container {
   display: flex;
-  height: 100vh;
+  min-height: 100dvh;
+  height: auto;
   width: 100%;
-  overflow: hidden;
+  overflow-x: clip;
+  overflow-y: auto;
 }
 
 .home-left-panel {
@@ -128,8 +130,8 @@
   flex-direction: column;
   align-items: center;
   justify-content: center;
-  padding: var(--space-48);
-  overflow: hidden;
+  padding: clamp(20px, 3.5vh, 48px) clamp(20px, 3vw, 48px);
+  overflow-y: auto;
 }
 
 .home-right-header {
@@ -416,5 +418,46 @@
     margin-top: var(--space-32);
     justify-content: center;
     text-align: center;
+  }
+
+  .home-right-panel {
+    padding-bottom: max(24px, env(safe-area-inset-bottom));
+  }
+}
+
+/* Compact vertical rhythm for short/scaled college desktops (1366x768, 1280x720, 125%-150% DPI) */
+@media (max-height: 820px) and (min-width: 851px) {
+  .home-left-panel {
+    padding: 28px 32px;
+  }
+  .home-logo-section {
+    margin-bottom: 24px;
+  }
+  .home-right-header {
+    margin-bottom: 20px;
+  }
+  .home-portal-grid {
+    gap: 16px;
+  }
+  .home-portal-card {
+    padding: 20px;
+  }
+  .home-portal-card p {
+    margin-bottom: 14px;
+    min-height: 36px;
+  }
+  .home-footer {
+    margin-top: 20px;
+  }
+}
+
+/* Large / Ultra-wide desktop monitors */
+@media (min-width: 1600px) {
+  .home-portal-grid {
+    max-width: 780px;
+    gap: 28px;
+  }
+  .home-quote-box {
+    max-width: 480px;
   }
 }

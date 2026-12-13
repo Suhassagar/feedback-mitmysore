@@ -6,9 +6,12 @@ export function useSessions(dept_id) {
   const [sessions, setSessions] = useState([]);
   const [loading, setLoading] = useState(true);
 
-  const loadSessions = useCallback(async () => {
+  const loadSessions = useCallback(async (options) => {
     if (!dept_id) return;
-    setLoading(true);
+    const silent = Boolean(options && typeof options === 'object' && options.silent === true);
+    if (!silent) {
+      setLoading(true);
+    }
     try {
       const res = await apiClient.get(`/get-sessions?dept=${dept_id}`, { withCredentials: true });
       setSessions(res.data);
@@ -16,7 +19,9 @@ export function useSessions(dept_id) {
       console.error("Error loading sessions:", err);
       toast.error("Failed to load sessions data");
     } finally {
-      setLoading(false);
+      if (!silent) {
+        setLoading(false);
+      }
     }
   }, [dept_id]);
 
@@ -26,5 +31,5 @@ export function useSessions(dept_id) {
     return () => window.removeEventListener("NEW_FEEDBACK_RECEIVED", loadSessions);
   }, [loadSessions]);
 
-  return { sessions, loadSessions, loading };
+  return { sessions, setSessions, loadSessions, loading };
 }

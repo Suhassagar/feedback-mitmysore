@@ -18,7 +18,9 @@ export default function ManageSessions() {
   const { dept_id } = useParams();
 
   // Consume sessions hook
-  const { sessions, loadSessions } = useSessions(dept_id);
+  const { sessions, setSessions, loadSessions } = useSessions(dept_id);
+  const sessionsRef = useRef(sessions);
+  sessionsRef.current = sessions;
 
   // Tabs: "active" | "archived"
   const [activeTab, setActiveTab] = useState("active");
@@ -36,7 +38,7 @@ export default function ManageSessions() {
   const [sessionToPurge, setSessionToPurge] = useState(null); // Used for permanent purge
   const [purgeConfirmText, setPurgeConfirmText] = useState("");
   const [isPurging, setIsPurging] = useState(false);
-  const [togglingSessionId, setTogglingSessionId] = useState(null);
+  const togglingIdsRef = useRef(new Set());
   const [restoringSessionId, setRestoringSessionId] = useState(null);
   const [trackSessionId, setTrackSessionId] = useState(null);
   const [trackData, setTrackData] = useState([]);
@@ -103,7 +105,7 @@ export default function ManageSessions() {
 
     socket.on("NEW_FEEDBACK_RECEIVED", (data) => {
       if (!data?.dept_id || data.dept_id.toUpperCase() === String(dept_id).toUpperCase()) {
-        loadSessions();
+        loadSessions({ silent: true });
       }
       if (trackSessionRef.current?.id && (!data?.session_id || data.session_id === trackSessionRef.current.id)) {
         handleTrackSession(trackSessionRef.current.id, trackSessionRef.current.cycle);
@@ -118,27 +120,40 @@ export default function ManageSessions() {
 
     socket.on("SESSION_STATUS_CHANGED", (data) => {
       if (!data?.dept_id || data.dept_id.toUpperCase() === String(dept_id).toUpperCase()) {
-        loadSessions();
+        if (data?.session_id && data?.status && data.status !== "archived") {
+          const existsInList = sessionsRef.current.some((item) => item.session_id === data.session_id);
+          if (existsInList) {
+            setSessions((prev) =>
+              prev.map((item) =>
+                item.session_id === data.session_id ? { ...item, status: data.status } : item
+              )
+            );
+          } else {
+            loadSessions({ silent: true });
+          }
+        } else {
+          loadSessions({ silent: true });
+        }
         if (activeTab === "archived") loadArchivedSessions();
       }
     });
 
     socket.on("SESSION_CYCLE_ADVANCED", (data) => {
       if (!data?.dept_id || data.dept_id.toUpperCase() === String(dept_id).toUpperCase()) {
-        loadSessions();
+        loadSessions({ silent: true });
       }
     });
 
     socket.on("SESSION_CYCLE_REVERTED", (data) => {
       if (!data?.dept_id || data.dept_id.toUpperCase() === String(dept_id).toUpperCase()) {
-        loadSessions();
+        loadSessions({ silent: true });
       }
     });
 
     return () => {
       socket.disconnect();
     };
-  }, [dept_id, loadSessions, activeTab]);
+  }, [dept_id, loadSessions, setSessions, activeTab]);
 
   // Handlers
   const generateSessionId = () => {
@@ -181,17 +196,40 @@ export default function ManageSessions() {
     }
   };
 
-  // Toggle active <-> inactive
+  // Toggle active <-> inactive with instant optimistic UI update
   const handleToggleStatus = async (s) => {
+    if (togglingIdsRef.current.has(s.session_id)) return;
+    togglingIdsRef.current.add(s.session_id);
+
+    const previousStatus = s.status;
+    const optimisticStatus = previousStatus === "active" ? "inactive" : "active";
+
+    setSessions((prev) =>
+      prev.map((item) =>
+        item.session_id === s.session_id ? { ...item, status: optimisticStatus } : item
+      )
+    );
+
     try {
-      setTogglingSessionId(s.session_id);
       const res = await apiClient.patch(`/sessions/${s.session_id}/toggle-status`, {}, { withCredentials: true });
-      toast.success(`Session ${s.session_id} is now ${res.data.status.toUpperCase()}`);
-      loadSessions();
+      const confirmedStatus = res.data?.status || optimisticStatus;
+      if (confirmedStatus !== optimisticStatus) {
+        setSessions((prev) =>
+          prev.map((item) =>
+            item.session_id === s.session_id ? { ...item, status: confirmedStatus } : item
+          )
+        );
+      }
+      toast.success(`Session ${s.session_id} is now ${confirmedStatus.toUpperCase()}`);
     } catch (err) {
+      setSessions((prev) =>
+        prev.map((item) =>
+          item.session_id === s.session_id ? { ...item, status: previousStatus } : item
+        )
+      );
       toast.error(err.response?.data?.error || "Failed to toggle status");
     } finally {
-      setTogglingSessionId(null);
+      togglingIdsRef.current.delete(s.session_id);
     }
   };
 
@@ -717,7 +755,6 @@ export default function ManageSessions() {
                                       role="switch"
                                       aria-checked={isActive}
                                       onClick={() => handleToggleStatus(s)}
-                                      disabled={togglingSessionId === s.session_id}
                                       style={{
                                         position: "relative",
                                         width: "36px",
@@ -725,10 +762,9 @@ export default function ManageSessions() {
                                         borderRadius: "999px",
                                         background: isActive ? "#16A34A" : "#CBD5E1",
                                         border: "none",
-                                        cursor: togglingSessionId === s.session_id ? "wait" : "pointer",
+                                        cursor: "pointer",
                                         padding: "0",
-                                        transition: "background 0.25s ease, opacity 0.2s ease",
-                                        opacity: togglingSessionId === s.session_id ? 0.6 : 1,
+                                        transition: "background 0.25s ease",
                                         outline: "none",
                                         display: "inline-block",
                                         flexShrink: 0
@@ -757,7 +793,7 @@ export default function ManageSessions() {
                                       color: isActive ? "#16A34A" : "#64748B",
                                       minWidth: "46px"
                                     }}>
-                                      {togglingSessionId === s.session_id ? "..." : isActive ? "Active" : "Inactive"}
+                                      {isActive ? "Active" : "Inactive"}
                                     </span>
                                   </div>
                                 </td>
@@ -994,7 +1030,6 @@ export default function ManageSessions() {
                               role="switch"
                               aria-checked={isActive}
                               onClick={() => handleToggleStatus(s)}
-                              disabled={togglingSessionId === s.session_id}
                               style={{ 
                                 position: "relative",
                                 width: "38px", 
@@ -1002,10 +1037,9 @@ export default function ManageSessions() {
                                 borderRadius: "999px",
                                 background: isActive ? '#16A34A' : '#CBD5E1', 
                                 border: "none",
-                                cursor: togglingSessionId === s.session_id ? "wait" : "pointer",
+                                cursor: "pointer",
                                 padding: 0,
-                                transition: "background 0.25s ease, opacity 0.2s ease",
-                                opacity: togglingSessionId === s.session_id ? 0.6 : 1,
+                                transition: "background 0.25s ease",
                                 outline: "none",
                                 display: "inline-block",
                                 flexShrink: 0
@@ -1140,7 +1174,7 @@ export default function ManageSessions() {
                           )}
                         </div>
 
-                        <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr 1fr 1fr", gap: "6px", paddingTop: "8px", borderTop: "1px solid var(--border-color)" }}>
+                        <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(76px, 1fr))", gap: "6px", paddingTop: "8px", borderTop: "1px solid var(--border-color)" }}>
                           <button 
                             className="btn hoverable" 
                             style={{ 
