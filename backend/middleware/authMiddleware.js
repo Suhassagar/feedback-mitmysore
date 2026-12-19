@@ -53,6 +53,10 @@ const isFaculty = (req, res, next) => {
     logSecurityAlert(req, 'FACULTY', 'UNAUTHORIZED_ACCESS', 'Faculty privileges required', 'WARNING');
     return res.status(401).json({ error: "Unauthorized: Faculty access required" });
   }
+  if (process.env.ENABLE_FACULTY_PORTAL !== 'true') {
+    logSecurityAlert(req, req.session.dept_id || 'FACULTY', 'PORTAL_ARCHIVED', `Blocked faculty API request for ${req.session.faculty_id || 'faculty'} while faculty portal is archived`, 'WARNING');
+    return res.status(403).json({ error: "Forbidden: Faculty portal is currently disabled.", code: "PORTAL_ARCHIVED" });
+  }
   
   const targetFaculty = req.params.faculty_id || req.query.faculty_id;
   if (targetFaculty && req.session.faculty_id && req.session.faculty_id.toUpperCase() !== targetFaculty.toUpperCase()) {
@@ -70,6 +74,10 @@ const isAdminOrFaculty = (req, res, next) => {
   }
   if (req.session.role === 'admin') return next();
   if (req.session.role === 'faculty') {
+    if (process.env.ENABLE_FACULTY_PORTAL !== 'true') {
+      logSecurityAlert(req, req.session.dept_id || 'FACULTY', 'PORTAL_ARCHIVED', `Blocked faculty API request for ${req.session.faculty_id || 'faculty'} while faculty portal is archived`, 'WARNING');
+      return res.status(403).json({ error: "Forbidden: Faculty portal is currently disabled.", code: "PORTAL_ARCHIVED" });
+    }
     const targetFaculty = req.params.faculty_id || req.query.faculty_id;
     if (targetFaculty && req.session.faculty_id && req.session.faculty_id.toUpperCase() !== targetFaculty.toUpperCase()) {
       logSecurityAlert(req, req.session.dept_id || 'FACULTY', 'CROSS_FACULTY_PROBE', `Faculty ${req.session.faculty_id} attempted access to ${targetFaculty}`, 'FAILED');
@@ -96,6 +104,10 @@ const isAdminOrDepartmentOrFaculty = (req, res, next) => {
     return next();
   }
   if (req.session.role === 'faculty') {
+    if (process.env.ENABLE_FACULTY_PORTAL !== 'true') {
+      logSecurityAlert(req, req.session.dept_id || 'FACULTY', 'PORTAL_ARCHIVED', `Blocked faculty API request for ${req.session.faculty_id || 'faculty'} while faculty portal is archived`, 'WARNING');
+      return res.status(403).json({ error: "Forbidden: Faculty portal is currently disabled.", code: "PORTAL_ARCHIVED" });
+    }
     const targetFaculty = req.params.faculty_id || req.query.faculty_id;
     if (targetFaculty && req.session.faculty_id && req.session.faculty_id.toUpperCase() !== targetFaculty.toUpperCase()) {
       logSecurityAlert(req, req.session.dept_id || 'FACULTY', 'CROSS_FACULTY_PROBE', `Faculty ${req.session.faculty_id} attempted access to ${targetFaculty}`, 'FAILED');

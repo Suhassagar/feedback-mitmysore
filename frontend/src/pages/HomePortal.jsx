@@ -3,6 +3,7 @@ import { useNavigate } from 'react-router-dom';
 import { toast } from 'react-hot-toast';
 import apiClient from '../services/apiClient';
 import { Headphones } from 'lucide-react';
+import { FACULTY_PORTAL_ENABLED } from '../config/features';
 import './HomePortal.css';
 
 export default function HomePortal() {
@@ -32,7 +33,9 @@ export default function HomePortal() {
         }
       }
     };
-    fetchDepts();
+    if (FACULTY_PORTAL_ENABLED) {
+      fetchDepts();
+    }
 
     const role = localStorage.getItem("role");
     if (role === "admin") {
@@ -97,7 +100,7 @@ export default function HomePortal() {
       <div className="home-right-panel">
 
 
-        <div className="home-portal-grid">
+        <div className={`home-portal-grid${FACULTY_PORTAL_ENABLED ? '' : ' portal-grid-3'}`}>
           {/* Administrator Card */}
           <div className="home-portal-card portal-admin">
             <div className="portal-icon-wrapper">
@@ -146,21 +149,23 @@ export default function HomePortal() {
             </button>
           </div>
 
-          {/* Faculty Card */}
-          <div className="home-portal-card portal-faculty">
-            <div className="portal-icon-wrapper">
-              <svg width="32" height="32" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-                <path d="M2 3h20" />
-                <path d="M21 3v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V3" />
-                <path d="m7 21 5-5 5 5" />
-              </svg>
+          {/* Faculty Card (Reversible via VITE_ENABLE_FACULTY_PORTAL) */}
+          {FACULTY_PORTAL_ENABLED && (
+            <div className="home-portal-card portal-faculty">
+              <div className="portal-icon-wrapper">
+                <svg width="32" height="32" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                  <path d="M2 3h20" />
+                  <path d="M21 3v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V3" />
+                  <path d="m7 21 5-5 5 5" />
+                </svg>
+              </div>
+              <h3>Faculty</h3>
+              <p>View feedback analytics and student responses.</p>
+              <button className="portal-btn" onClick={() => navigate('/faculty-login')}>
+                Login as Faculty <span>→</span>
+              </button>
             </div>
-            <h3>Faculty</h3>
-            <p>View feedback analytics and student responses.</p>
-            <button className="portal-btn" onClick={() => navigate('/faculty-login')}>
-              Login as Faculty <span>→</span>
-            </button>
-          </div>
+          )}
 
           {/* Student Card */}
           <div className="home-portal-card portal-student">
@@ -185,15 +190,19 @@ export default function HomePortal() {
         <div className="home-footer" style={{ marginTop: "16px", display: "inline-flex", alignItems: "center", gap: "6px" }}>
           <Headphones size={15} style={{ color: "var(--text-secondary)" }} />
           <span>Need help? <a href="mailto:admin@mitmysore.in" style={{ color: "var(--primary)", textDecoration: "none" }}>Contact System Administrator</a></span>
-          <span style={{ margin: "0 10px", color: "var(--border-color)" }}>|</span>
-          <span onClick={() => setShowRegPopup(true)} style={{ color: "var(--primary)", cursor: "pointer", fontWeight: 500 }}>
-            New Faculty Registration
-          </span>
+          {FACULTY_PORTAL_ENABLED && (
+            <>
+              <span style={{ margin: "0 10px", color: "var(--border-color)" }}>|</span>
+              <span onClick={() => setShowRegPopup(true)} style={{ color: "var(--primary)", cursor: "pointer", fontWeight: 500 }}>
+                New Faculty Registration
+              </span>
+            </>
+          )}
         </div>
       </div>
 
-      {/* Registration Modal Popup */}
-      {showRegPopup && (
+      {/* Registration Modal Popup (Reversible via VITE_ENABLE_FACULTY_PORTAL) */}
+      {FACULTY_PORTAL_ENABLED && showRegPopup && (
         <div className="glass-modal-overlay">
           <div className="glass-modal flex-col gap-md">
             <h2 className="title-medium" style={{ margin: 0, textAlign: "center", color: "var(--text-primary)" }}>Register Faculty</h2>

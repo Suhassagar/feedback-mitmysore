@@ -159,6 +159,13 @@
   width: 100%;
 }
 
+.home-portal-grid.portal-grid-3 .home-portal-card:nth-child(3) {
+  grid-column: 1 / -1;
+  justify-self: center;
+  width: 100%;
+  max-width: calc(50% - var(--space-24) / 2);
+}
+
 .home-portal-card {
   background: var(--card-bg);
   border: 1px solid var(--border-color);
@@ -347,6 +354,11 @@
   .home-portal-grid {
     grid-template-columns: 1fr;
     max-width: 500px;
+  }
+
+  .home-portal-grid.portal-grid-3 .home-portal-card:nth-child(3) {
+    grid-column: auto;
+    max-width: none;
   }
 }
 

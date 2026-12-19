@@ -44,6 +44,9 @@ const envSchema = z.object({
   // Optional onboarding defaults (if omitted, backend generates one-time random temporary passwords)
   DEFAULT_DEPT_PASSWORD: z.string().min(6, "DEFAULT_DEPT_PASSWORD must be at least 6 characters.").optional(),
   DEFAULT_FACULTY_PASSWORD: z.string().min(6, "DEFAULT_FACULTY_PASSWORD must be at least 6 characters.").optional(),
+
+  // Feature flags (archived portals remain in codebase but stay disabled unless explicitly enabled)
+  ENABLE_FACULTY_PORTAL: z.enum(["true", "false"]).optional().default("false"),
 }).superRefine((data, ctx) => {
   if (data.NODE_ENV === "production") {
     const legacyVaultSecrets = [

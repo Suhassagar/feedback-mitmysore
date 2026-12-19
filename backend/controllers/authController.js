@@ -91,6 +91,15 @@ const departmentLogin = async (req, res) => {
 };
 
 const facultyLogin = async (req, res) => {
+  if (process.env.ENABLE_FACULTY_PORTAL !== 'true') {
+    await logActivity(req, 'FACULTY', 'BLOCKED_LOGIN', 'SECURITY', 'Faculty login attempted while portal is archived', 'WARNING');
+    return res.status(403).json({
+      success: false,
+      code: 'PORTAL_ARCHIVED',
+      message: "Faculty login is currently disabled by institutional policy."
+    });
+  }
+
   let { email, password } = req.body;
   if (!email || !password) return res.json({ success: false, message: "Email/ID and password are required" });
   const searchInput = email.trim().toLowerCase();
@@ -434,6 +443,16 @@ const checkSession = async (req, res) => {
 
     // Verify faculty active status & account existence
     if (req.session.role === 'faculty' && req.session.faculty_id) {
+      if (process.env.ENABLE_FACULTY_PORTAL !== 'true') {
+        return req.session.destroy(() => {
+          res.clearCookie('connect.sid');
+          return res.status(403).json({
+            success: false,
+            code: 'PORTAL_ARCHIVED',
+            message: "Faculty portal is currently disabled by institutional policy."
+          });
+        });
+      }
       try {
         const f = await db('global_faculty')
           .where({ faculty_id: req.session.faculty_id })
