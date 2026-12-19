@@ -11,7 +11,7 @@ import DepartmentAvatar from "../ui/DepartmentAvatar";
 export default function TopNavbar({ dept_id }) {
   const navigate = useNavigate();
   const searchRef = useRef(null);
-  const { user, logout } = useAuth();
+  const { logout } = useAuth();
   const { 
     globalSearchQuery, setGlobalSearchQuery, 
     showSearchDropdown, setShowSearchDropdown, 
@@ -220,7 +220,7 @@ export default function TopNavbar({ dept_id }) {
                       {dept_id.toUpperCase()}
                     </span>
                     <span style={{ fontSize: "11px", color: "var(--text-muted)" }}>
-                      {user?.role === 'admin' ? 'Admin View' : 'Department Portal'}
+                      Department Portal
                     </span>
                   </div>
                 </div>

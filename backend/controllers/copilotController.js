@@ -947,12 +947,14 @@ const setupCopilotSocket = (io) => {
                  const faculty = await facultyQuery.first();
 
                  if (faculty) {
-                    const navPage = `/manage-faculty/${faculty.dept_id}?faculty_id=${faculty.faculty_id}`;
+                    const navPage = socket.scope === 'ADMIN'
+                      ? '/admin/faculty'
+                      : `/manage-faculty/${faculty.dept_id}?faculty_id=${faculty.faculty_id}`;
                     socket.emit("copilot_ui_command", { 
                       command: "navigate_to", 
                       args: { page: navPage } 
                     });
-                    fnResponseData = { status: `Found faculty ${faculty.name} (${faculty.faculty_id}) in ${faculty.dept_id} and navigated to their profile.` };
+                    fnResponseData = { status: `Found faculty ${faculty.name} (${faculty.faculty_id}) in ${faculty.dept_id}.` };
                  } else {
                     fnResponseData = { status: `No faculty found matching '${query}'.` };
                  }
@@ -1043,7 +1045,12 @@ const setupCopilotSocket = (io) => {
               // ─── TOOL: navigate_to ───
               else if (call.function.name === "navigate_to") {
                   let targetPage = args.page;
-                  if (socket.scope === 'DEPARTMENT') {
+                  if (socket.scope === 'ADMIN') {
+                    const isDeptPortalRoute = /^\/(department-dashboard|manage-|add-course|department-remarks|audit-logs|department-settings)/.test(String(targetPage || ''));
+                    if (isDeptPortalRoute) {
+                      targetPage = "/admin/departments";
+                    }
+                  } else if (socket.scope === 'DEPARTMENT') {
                     const dept_id = socket.dept_id;
                     if (dept_id && targetPage && targetPage.startsWith('/') && !targetPage.includes(`/${dept_id}`) && !targetPage.startsWith('/admin')) {
                       targetPage = `${targetPage}/${dept_id}`;

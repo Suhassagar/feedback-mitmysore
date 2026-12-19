@@ -114,7 +114,7 @@ function App() {
           </Route>
           
           {/* ================= DEPARTMENT SPA ROUTES ================= */}
-          <Route element={<ProtectedRoute allowedRoles={['admin', 'department']}><DepartmentLayout /></ProtectedRoute>}>
+          <Route element={<ProtectedRoute allowedRoles={['department']}><DepartmentLayout /></ProtectedRoute>}>
             <Route path="/department-dashboard/:dept_id" element={<DepartmentDashboard />} />
             <Route path="/manage-sessions/:dept_id" element={<ManageSessions />} />
             <Route path="/manage-faculty/:dept_id" element={<ManageFaculty />} />
@@ -134,7 +134,7 @@ function App() {
           </Route>
 
           {/* Legacy Department Route Redirect */}
-          <Route path="/department/:dept_id" element={<DepartmentRedirect />} />
+          <Route path="/department/:dept_id" element={<ProtectedRoute allowedRoles={['department']}><DepartmentRedirect /></ProtectedRoute>} />
           <Route path="/feedback" element={<ProtectedRoute allowedRoles={['student']}><FeedbackForm /></ProtectedRoute>} />
 
           {/* Global Catch-All 404 Route */}

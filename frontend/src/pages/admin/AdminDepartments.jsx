@@ -1,8 +1,7 @@
 import { useState, useEffect, useRef } from "react";
 import apiClient from "../../services/apiClient";
-import { useNavigate } from "react-router-dom";
 import {
-  Users, BookOpen, Calendar, Star, ArrowRight, Activity, LayoutGrid, Trash2,
+  Users, BookOpen, Calendar, Star, Activity, LayoutGrid, Trash2,
   AlertTriangle, X, Eye, EyeOff, Camera, Upload, Sparkles, RefreshCw,
   Search, Plus, Building2, GraduationCap, CheckCircle2, SlidersHorizontal
 } from "lucide-react";
@@ -51,8 +50,6 @@ export default function AdminDepartments() {
   const [searchQuery, setSearchQuery] = useState("");
   const [statusFilter, setStatusFilter] = useState("all"); // 'all' | 'active' | 'inactive'
 
-  const navigate = useNavigate();
-
   useEffect(() => {
     loadDepartments();
   }, []);
@@ -68,12 +65,8 @@ export default function AdminDepartments() {
     }
   };
 
-  const drillDown = (dept_id) => {
-    navigate(`/department-dashboard/${dept_id}`);
-  };
-
   const openDeleteModal = (e, dept) => {
-    e.stopPropagation(); // Prevent drillDown
+    e.stopPropagation();
     setDeptToDelete(dept);
     setConfirmText("");
     setPurgeStudents(false);
@@ -435,10 +428,8 @@ export default function AdminDepartments() {
                   display: "flex", 
                   flexDirection: "column",
                   transition: "all 0.3s cubic-bezier(0.4, 0, 0.2, 1)",
-                  cursor: "pointer",
                   position: "relative"
                 }}
-                onClick={() => drillDown(dept.dept_id)}
               >
                 {/* A. Dedicated Top Utility / Control Bar (Never overlaps title!) */}
                 <div 
@@ -622,39 +613,6 @@ export default function AdminDepartments() {
                     </div>
                   </div>
 
-                  {/* E. Sleek Card Footer Action */}
-                  <div 
-                    className="card-footer"
-                    style={{ 
-                      marginTop: "auto",
-                      padding: "14px 20px", 
-                      background: "#F8FAFC", 
-                      borderTop: "1px solid #E2E8F0", 
-                      display: "flex", 
-                      justifyContent: "space-between", 
-                      alignItems: "center", 
-                      transition: "all 0.2s" 
-                    }}
-                  >
-                     <span style={{ fontSize: "13.5px", fontWeight: "600", color: "#16A34A", display: "flex", alignItems: "center", gap: "8px" }}>
-                       Open Department Portal
-                     </span>
-                     <div 
-                       style={{ 
-                         width: "30px", 
-                         height: "30px", 
-                         borderRadius: "50%", 
-                         background: "#F0FDF4", 
-                         display: "flex", 
-                         alignItems: "center", 
-                         justifyContent: "center", 
-                         transition: "all 0.2s" 
-                       }} 
-                       className="drill-arrow-container"
-                     >
-                       <ArrowRight size={15} color="#16A34A" className="drill-arrow" />
-                     </div>
-                  </div>
                 </div> {/* End Opacity Wrapper */}
               </div>
             );
@@ -1059,15 +1017,6 @@ export default function AdminDepartments() {
           transform: translateY(-5px) !important;
           box-shadow: 0 20px 25px -5px rgba(0, 0, 0, 0.08), 0 8px 10px -6px rgba(0, 0, 0, 0.04) !important;
           border-color: #CBD5E1 !important;
-        }
-        .department-hover-card:hover .drill-arrow {
-          transform: translateX(4px);
-        }
-        .department-hover-card:hover .drill-arrow-container {
-          transform: scale(1.08);
-        }
-        .department-hover-card:hover .card-footer {
-          background: #F1F5F9 !important;
         }
         .stat-chip {
           transition: transform 0.2s ease, background 0.2s ease, box-shadow 0.2s ease !important;
