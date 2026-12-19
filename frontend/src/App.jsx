@@ -3,6 +3,7 @@ import { useEffect, lazy, Suspense } from "react";
 import { Toaster } from "react-hot-toast";
 import ProtectedRoute from "./components/ProtectedRoute";
 import LoadingFallback from "./components/ui/LoadingFallback";
+import { FACULTY_PORTAL_ENABLED } from "./config/features";
 
 // Public & Student Core
 const HomePortal = lazy(() => import("./pages/HomePortal"));
@@ -98,7 +99,7 @@ function App() {
           <Route path="/admin-login" element={<AdminLogin />} />
           <Route path="/department-login" element={<DepartmentLogin />} />
           <Route path="/student-login" element={<StudentLogin />} />
-          <Route path="/faculty-login" element={<FacultyLogin />} />
+          <Route path="/faculty-login" element={FACULTY_PORTAL_ENABLED ? <FacultyLogin /> : <Navigate to="/" replace />} />
           
           {/* ================= NEW GLOBAL ADMIN SPA ROUTES ================= */}
           <Route element={<ProtectedRoute allowedRoles={['admin']}><AdminLayout /></ProtectedRoute>}>
@@ -114,7 +115,7 @@ function App() {
           </Route>
           
           {/* ================= DEPARTMENT SPA ROUTES ================= */}
-          <Route element={<ProtectedRoute allowedRoles={['admin', 'department']}><DepartmentLayout /></ProtectedRoute>}>
+          <Route element={<ProtectedRoute allowedRoles={['department']}><DepartmentLayout /></ProtectedRoute>}>
             <Route path="/department-dashboard/:dept_id" element={<DepartmentDashboard />} />
             <Route path="/manage-sessions/:dept_id" element={<ManageSessions />} />
             <Route path="/manage-faculty/:dept_id" element={<ManageFaculty />} />
@@ -126,15 +127,23 @@ function App() {
             <Route path="/department-settings/:dept_id" element={<DepartmentSettings />} />
           </Route>
 
-          {/* ================= FACULTY SPA ROUTES ================= */}
-          <Route element={<ProtectedRoute allowedRoles={['faculty']}><FacultyLayout /></ProtectedRoute>}>
-            <Route path="/faculty-dashboard" element={<FacultyDashboard />} />
-            <Route path="/faculty-settings" element={<FacultySettings />} />
-            <Route path="/faculty-profile" element={<FacultyProfile />} />
-          </Route>
+          {/* ================= FACULTY SPA ROUTES (Archived when VITE_ENABLE_FACULTY_PORTAL !== 'true') ================= */}
+          {FACULTY_PORTAL_ENABLED ? (
+            <Route element={<ProtectedRoute allowedRoles={['faculty']}><FacultyLayout /></ProtectedRoute>}>
+              <Route path="/faculty-dashboard" element={<FacultyDashboard />} />
+              <Route path="/faculty-settings" element={<FacultySettings />} />
+              <Route path="/faculty-profile" element={<FacultyProfile />} />
+            </Route>
+          ) : (
+            <>
+              <Route path="/faculty-dashboard" element={<Navigate to="/" replace />} />
+              <Route path="/faculty-settings" element={<Navigate to="/" replace />} />
+              <Route path="/faculty-profile" element={<Navigate to="/" replace />} />
+            </>
+          )}
 
           {/* Legacy Department Route Redirect */}
-          <Route path="/department/:dept_id" element={<DepartmentRedirect />} />
+          <Route path="/department/:dept_id" element={<ProtectedRoute allowedRoles={['department']}><DepartmentRedirect /></ProtectedRoute>} />
           <Route path="/feedback" element={<ProtectedRoute allowedRoles={['student']}><FeedbackForm /></ProtectedRoute>} />
 
           {/* Global Catch-All 404 Route */}

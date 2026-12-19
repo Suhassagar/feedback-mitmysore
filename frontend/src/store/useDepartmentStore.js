@@ -26,7 +26,11 @@ export const useDepartmentStore = create((set, get) => ({
         // Optimistic UI update
         const currentPending = get().pendingRegistrations;
         set({ pendingRegistrations: currentPending.filter(f => f.faculty_id !== faculty_id) });
-        return { success: true, message: res.data.message };
+        return {
+          success: true,
+          message: res.data.message,
+          generated_password: res.data.generated_password
+        };
       }
       return { success: false, message: res.data.message };
     } catch (err) {
@@ -40,7 +44,11 @@ export const useDepartmentStore = create((set, get) => ({
       if (res.data.success) {
         const currentPending = get().pendingRegistrations;
         set({ pendingRegistrations: currentPending.filter(f => f.faculty_id !== faculty_id) });
-        return { success: true, message: res.data.message };
+        return {
+          success: true,
+          message: res.data.message,
+          generated_password: res.data.generated_password
+        };
       }
       return { success: false, message: res.data.message };
     } catch (err) {

@@ -12,6 +12,7 @@ import { useFaculties } from "../hooks/useFaculties";
 import ConfirmModal from "../components/ui/ConfirmModal";
 import EmptyState from "../components/ui/EmptyState";
 import FacultyAvatar from "../components/ui/FacultyAvatar";
+import GeneratedPasswordModal from "../components/ui/GeneratedPasswordModal";
 
 export default function ManageFaculty() {
   const { dept_id } = useParams();
@@ -32,6 +33,7 @@ export default function ManageFaculty() {
 
   const [selectedFaculty, setSelectedFaculty] = useState(null);
   const [searchTerm, setSearchTerm] = useState("");
+  const [generatedCreds, setGeneratedCreds] = useState(null);
 
   useEffect(() => {
     const searchParams = new URLSearchParams(location.search);
@@ -81,13 +83,21 @@ export default function ManageFaculty() {
       return toast.error("Please fill in all required fields highlighted in red");
     }
     try {
-      await apiClient.post("/faculty/add", { 
+      const payload = { 
         faculty_id: newFacultyId.trim().toUpperCase(), 
         name: newFacultyName.trim(), 
         email: newFacultyEmail.trim().toLowerCase(), 
         dept_id 
-      }, { withCredentials: true });
+      };
+      const res = await apiClient.post("/faculty/add", payload, { withCredentials: true });
       toast.success("Faculty Added successfully");
+      if (res.data?.generated_password) {
+        setGeneratedCreds({
+          label: `${payload.name} (${payload.faculty_id})`,
+          identifier: payload.email,
+          password: res.data.generated_password
+        });
+      }
       setNewFacultyId(""); 
       setNewFacultyName(""); 
       setNewFacultyEmail("");
@@ -338,6 +348,16 @@ export default function ManageFaculty() {
           }} 
         />
       )}
+
+      <GeneratedPasswordModal
+        isOpen={Boolean(generatedCreds)}
+        title="Faculty Onboarding Password"
+        accountLabel={generatedCreds?.label}
+        identifier={generatedCreds?.identifier}
+        password={generatedCreds?.password}
+        note="Share this temporary password with the faculty member. They will be required to change it on first login."
+        onClose={() => setGeneratedCreds(null)}
+      />
     </PageTransition>
   );
 }

@@ -32,11 +32,74 @@ const envSchema = z.object({
   EMAIL_USER: z.string().optional(),
   EMAIL_PASS: z.string().optional(),
 
-  // Air-Gapped Master Vault secrets
-  VAULT_GATE_SECRET: z.string().optional().default("Mitm@AirGap@Stealth@2026"),
-  MASTER_VAULT_KEY: z.string().optional().default("Mitm@Vault2026!BreakGlass"),
+  // Air-Gapped Master Vault secrets (Configured via environment; fail closed in production)
+  VAULT_GATE_SECRET: z.string().optional(),
+  MASTER_VAULT_KEY: z.string().optional(),
+  VAULT_TOKEN_SECRET: z.string().optional(),
+  VAULT_BOOTSTRAP_OPERATORS: z.string().optional(),
+  VAULT_ADMIN_USERNAME: z.string().optional(),
+  VAULT_ADMIN_PASSWORD: z.string().optional(),
+  VAULT_ADMIN_DISPLAY_NAME: z.string().optional(),
+
+  // Optional onboarding defaults (if omitted, backend generates one-time random temporary passwords)
+  DEFAULT_DEPT_PASSWORD: z.string().min(6, "DEFAULT_DEPT_PASSWORD must be at least 6 characters.").optional(),
+  DEFAULT_FACULTY_PASSWORD: z.string().min(6, "DEFAULT_FACULTY_PASSWORD must be at least 6 characters.").optional(),
+
+  // Feature flags (archived portals remain in codebase but stay disabled unless explicitly enabled)
+  ENABLE_FACULTY_PORTAL: z.enum(["true", "false"]).optional().default("false"),
 }).superRefine((data, ctx) => {
   if (data.NODE_ENV === "production") {
+    const legacyVaultSecrets = [
+      "Mitm@AirGap@Stealth@2026",
+      "Mitm@Vault2026!BreakGlass",
+      "mitm-vault-isolated-secret-salt",
+      "suhas@6767",
+      "santosh@6767"
+    ];
+
+    if (!data.VAULT_GATE_SECRET || data.VAULT_GATE_SECRET.length < 16) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ["VAULT_GATE_SECRET"],
+        message: "VAULT_GATE_SECRET must be at least 16 characters in production.",
+      });
+    } else if (legacyVaultSecrets.some(s => data.VAULT_GATE_SECRET === s)) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ["VAULT_GATE_SECRET"],
+        message: "VAULT_GATE_SECRET cannot use legacy hardcoded default values in production.",
+      });
+    }
+
+    if (!data.MASTER_VAULT_KEY || data.MASTER_VAULT_KEY.length < 16) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ["MASTER_VAULT_KEY"],
+        message: "MASTER_VAULT_KEY must be at least 16 characters in production.",
+      });
+    } else if (legacyVaultSecrets.some(s => data.MASTER_VAULT_KEY === s)) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ["MASTER_VAULT_KEY"],
+        message: "MASTER_VAULT_KEY cannot use legacy hardcoded default values in production.",
+      });
+    }
+
+    if (data.DEFAULT_DEPT_PASSWORD === "Dept@123") {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ["DEFAULT_DEPT_PASSWORD"],
+        message: "DEFAULT_DEPT_PASSWORD cannot use legacy default 'Dept@123' in production.",
+      });
+    }
+
+    if (data.DEFAULT_FACULTY_PASSWORD === "Fac@2007") {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ["DEFAULT_FACULTY_PASSWORD"],
+        message: "DEFAULT_FACULTY_PASSWORD cannot use legacy default 'Fac@2007' in production.",
+      });
+    }
     if (!data.DB_PASSWORD) {
       ctx.addIssue({
         code: z.ZodIssueCode.custom,

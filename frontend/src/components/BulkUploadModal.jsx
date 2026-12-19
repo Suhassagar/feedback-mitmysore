@@ -10,6 +10,8 @@ export default function BulkUploadModal({ type, dept_id, selectedSem, onClose, o
   const [error, setError] = useState(null);
   const [isDragging, setIsDragging] = useState(false);
   const [isUploading, setIsUploading] = useState(false);
+  const [generatedPassword, setGeneratedPassword] = useState(null);
+  const [copiedPwd, setCopiedPwd] = useState(false);
   
   const fileInputRef = useRef(null);
 
@@ -161,7 +163,11 @@ export default function BulkUploadModal({ type, dept_id, selectedSem, onClose, o
       const apiEndpoint = type === "questions" ? `/department/questions/bulk` : `/${type}/bulk`;
       const res = await apiClient.post(apiEndpoint, payload, { withCredentials: true });
       toast.success(res.data.message || `Successfully imported ${data.length} records!`);
-      onSuccess();
+      if (res.data?.generated_password) {
+        setGeneratedPassword(res.data.generated_password);
+      } else {
+        onSuccess();
+      }
     } catch (err) {
       console.error("Upload error:", err);
       const serverErr = err.response?.data?.details || err.response?.data?.error || err.message || "Bulk upload failed.";
@@ -202,7 +208,7 @@ export default function BulkUploadModal({ type, dept_id, selectedSem, onClose, o
         </div>
 
         {/* Drag and Drop Zone */}
-        {!data.length && (
+        {!data.length && !generatedPassword && (
           <div 
             onDragOver={handleDragOver}
             onDragLeave={handleDragLeave}
@@ -244,7 +250,7 @@ export default function BulkUploadModal({ type, dept_id, selectedSem, onClose, o
         )}
 
         {/* Template Download */}
-        {!data.length && (
+        {!data.length && !generatedPassword && (
           <div style={{ display: "flex", justifyContent: "center" }}>
             <button onClick={downloadTemplate} style={{ background: "transparent", border: "1px solid var(--border-color)", borderRadius: "8px", padding: "8px 16px", fontSize: "13px", fontWeight: "600", color: "var(--text-secondary)", display: "flex", alignItems: "center", gap: "8px", cursor: "pointer" }}>
               <Download size={16} /> Download Template
@@ -253,7 +259,7 @@ export default function BulkUploadModal({ type, dept_id, selectedSem, onClose, o
         )}
 
         {/* Live Preview */}
-        {data.length > 0 && (
+        {data.length > 0 && !generatedPassword && (
           <div style={{ display: "flex", flexDirection: "column", gap: "16px", flex: 1, overflow: "hidden" }}>
             <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between" }}>
               <div style={{ display: "flex", alignItems: "center", gap: "8px", color: "var(--primary)", fontWeight: "600" }}>
@@ -306,6 +312,45 @@ export default function BulkUploadModal({ type, dept_id, selectedSem, onClose, o
                 {isUploading ? "Uploading..." : `Import ${data.length} Records`}
               </button>
             </div>
+          </div>
+        )}
+
+        {/* One-Time Generated Onboarding Password (Bulk Faculty) */}
+        {generatedPassword && (
+          <div style={{ display: "flex", flexDirection: "column", gap: "16px" }}>
+            <div style={{ padding: "14px 16px", background: "#F0FDF4", border: "1px solid #86EFAC", borderRadius: "10px", color: "#166534", fontSize: "14px", fontWeight: "600" }}>
+              Faculty accounts imported. Share this temporary onboarding password with newly added faculty (they will be forced to change it on first login):
+            </div>
+            <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: "10px", padding: "14px 16px", borderRadius: "10px", background: "#F8FAFC", border: "1px solid #CBD5E1" }}>
+              <code style={{ fontSize: "16px", fontWeight: "700", color: "#0F172A" }}>{generatedPassword}</code>
+              <button
+                type="button"
+                className="btn"
+                onClick={async () => {
+                  try {
+                    await navigator.clipboard.writeText(generatedPassword);
+                    setCopiedPwd(true);
+                    setTimeout(() => setCopiedPwd(false), 2000);
+                  } catch {
+                    // Ignore clipboard error
+                  }
+                }}
+                style={{ padding: "6px 14px", fontSize: "12.5px", background: copiedPwd ? "#DCFCE7" : "#fff", border: "1px solid #CBD5E1", color: "#0F172A", fontWeight: "600" }}
+              >
+                {copiedPwd ? "Copied" : "Copy Password"}
+              </button>
+            </div>
+            <button
+              type="button"
+              className="btn btn-primary"
+              onClick={() => {
+                setGeneratedPassword(null);
+                onSuccess();
+              }}
+              style={{ alignSelf: "flex-end", padding: "10px 20px" }}
+            >
+              Done
+            </button>
           </div>
         )}
 

@@ -5,6 +5,7 @@ const bcrypt = require('bcrypt');
 const { encrypt, decrypt } = require('../utils/encryption');
 const { escapeSqlLike } = require('../utils/sanitizer');
 const { processAndUploadLogo } = require('../utils/imageProcessor');
+const { resolveOnboardingPassword } = require('../utils/credentialGenerator');
 
 const getDepartments = async (req, res) => {
   const cacheKey = 'departments:active';
@@ -43,7 +44,7 @@ const addDepartment = async (req, res) => {
   if (dept_name) dept_name = dept_name.toUpperCase();
   if (username) username = username.toLowerCase();
   
-  const pwd = password || "Dept@123";
+  const { password: pwd, isGenerated } = resolveOnboardingPassword(password, 'DEFAULT_DEPT_PASSWORD');
 
   let logoData = {
     logo_url: null,
@@ -80,6 +81,7 @@ const addDepartment = async (req, res) => {
     res.json({ 
       success: true, 
       message: "Department created successfully",
+      ...(isGenerated ? { generated_password: pwd } : {}),
       dept: {
         dept_id,
         dept_name,

@@ -4,11 +4,52 @@ const db = require('../config/db');
 const { logActivity, logSecurityAlert } = require('../utils/logger');
 const { escapeSqlLike } = require('../utils/sanitizer');
 
-const VAULT_SECRET = process.env.SESSION_SECRET || 'mitm-vault-isolated-secret-salt';
-const MASTER_VAULT_KEY = process.env.MASTER_VAULT_KEY || 'Mitm@Vault2026!BreakGlass';
+function getVaultSigningSecret() {
+  const secret = process.env.VAULT_TOKEN_SECRET || process.env.SESSION_SECRET;
+  if (!secret) {
+    throw new Error('VAULT_TOKEN_SECRET or SESSION_SECRET must be configured.');
+  }
+  return secret;
+}
+
+function getMasterVaultKey() {
+  return String(process.env.MASTER_VAULT_KEY || '').trim();
+}
+
+function parseBootstrapOperators() {
+  const operators = [];
+  if (process.env.VAULT_BOOTSTRAP_OPERATORS) {
+    try {
+      const parsed = JSON.parse(process.env.VAULT_BOOTSTRAP_OPERATORS);
+      if (Array.isArray(parsed)) {
+        for (const item of parsed) {
+          if (item?.username && item?.password) {
+            operators.push({
+              username: String(item.username).trim().toLowerCase(),
+              display_name: String(item.display_name || item.username).trim(),
+              password: String(item.password)
+            });
+          }
+        }
+      }
+    } catch (parseErr) {
+      console.warn('[VAULT] Invalid VAULT_BOOTSTRAP_OPERATORS JSON:', parseErr.message);
+    }
+  }
+
+  if (process.env.VAULT_ADMIN_USERNAME && process.env.VAULT_ADMIN_PASSWORD) {
+    operators.push({
+      username: String(process.env.VAULT_ADMIN_USERNAME).trim().toLowerCase(),
+      display_name: String(process.env.VAULT_ADMIN_DISPLAY_NAME || 'Vault Custodian').trim(),
+      password: String(process.env.VAULT_ADMIN_PASSWORD)
+    });
+  }
+
+  return operators;
+}
 
 /**
- * Ensure system_vault_operators table and initial seeds exist (Runs automatically)
+ * Ensure system_vault_operators table exists and optionally bootstrap operators from env config
  */
 async function ensureVaultOperatorsTable() {
   try {
@@ -28,32 +69,25 @@ async function ensureVaultOperatorsTable() {
       console.log('[VAULT] Created system_vault_operators table');
     }
 
-    // Seed suhassagar if not present
-    const suhas = await db('system_vault_operators').where({ username: 'suhassagar' }).first();
-    if (!suhas) {
-      const pwdSuhas = await bcrypt.hash('suhas@6767', 10);
-      await db('system_vault_operators').insert({
-        username: 'suhassagar',
-        display_name: 'Suhas Sagar',
-        password: pwdSuhas,
-        must_change_password: 1,
-        is_active: 1
-      });
-      console.log('[VAULT] Seeded default operator: suhassagar');
-    }
-
-    // Seed santoshe if not present
-    const santosh = await db('system_vault_operators').where({ username: 'santoshe' }).first();
-    if (!santosh) {
-      const pwdSantosh = await bcrypt.hash('santosh@6767', 10);
-      await db('system_vault_operators').insert({
-        username: 'santoshe',
-        display_name: 'Santosh',
-        password: pwdSantosh,
-        must_change_password: 1,
-        is_active: 1
-      });
-      console.log('[VAULT] Seeded default operator: santoshe');
+    const bootstrapList = parseBootstrapOperators();
+    for (const op of bootstrapList) {
+      const existing = await db('system_vault_operators')
+        .whereRaw('LOWER(username) = ?', [op.username])
+        .first();
+      if (!existing) {
+        const pwdHash = await bcrypt.hash(op.password, 10);
+        await db('system_vault_operators')
+          .insert({
+            username: op.username,
+            display_name: op.display_name,
+            password: pwdHash,
+            must_change_password: 1,
+            is_active: 1
+          })
+          .onConflict('username')
+          .ignore();
+        console.log(`[VAULT] Bootstrapped operator from environment: ${op.username}`);
+      }
     }
   } catch (err) {
     console.error('[VAULT INIT ERROR]', err.message);
@@ -73,7 +107,7 @@ function createVaultToken(payload) {
     iat: Date.now(), 
     exp: Date.now() + 30 * 60 * 1000 
   })).toString('base64url');
-  const signature = crypto.createHmac('sha256', VAULT_SECRET).update(`${header}.${body}`).digest('base64url');
+  const signature = crypto.createHmac('sha256', getVaultSigningSecret()).update(`${header}.${body}`).digest('base64url');
   return `${header}.${body}.${signature}`;
 }
 
@@ -85,7 +119,7 @@ function verifyVaultToken(token) {
   const parts = token.split('.');
   if (parts.length !== 3) return null;
   const [header, body, signature] = parts;
-  const expectedSig = crypto.createHmac('sha256', VAULT_SECRET).update(`${header}.${body}`).digest('base64url');
+  const expectedSig = crypto.createHmac('sha256', getVaultSigningSecret()).update(`${header}.${body}`).digest('base64url');
   
   if (signature !== expectedSig) return null;
   try {
@@ -121,8 +155,16 @@ const authenticateVault = async (req, res) => {
     });
   }
 
+  const configuredMasterKey = getMasterVaultKey();
+  if (!configuredMasterKey) {
+    return res.status(503).json({
+      success: false,
+      message: 'Master Vault Key is not configured on this server.'
+    });
+  }
+
   // 1. Verify Master Key
-  const isMasterKeyValid = safeCompare(masterKey.trim(), MASTER_VAULT_KEY.trim());
+  const isMasterKeyValid = safeCompare(masterKey.trim(), configuredMasterKey);
   if (!isMasterKeyValid) {
     await logSecurityAlert(
       req, 
@@ -1003,5 +1045,6 @@ module.exports = {
   purgeCache,
   getAuditStream,
   logoutVault,
-  verifyVaultToken
+  verifyVaultToken,
+  ensureVaultOperatorsTable
 };
