@@ -8,6 +8,7 @@ import {
 import { toast } from "react-hot-toast";
 import DepartmentAvatar from "../../components/ui/DepartmentAvatar";
 import DepartmentLogoCropModal from "../../components/ui/DepartmentLogoCropModal";
+import GeneratedPasswordModal from "../../components/ui/GeneratedPasswordModal";
 import { invalidateDepartmentCache } from "../../hooks/useDepartmentName";
 
 export default function AdminDepartments() {
@@ -49,6 +50,7 @@ export default function AdminDepartments() {
   // Search & Filter state
   const [searchQuery, setSearchQuery] = useState("");
   const [statusFilter, setStatusFilter] = useState("all"); // 'all' | 'active' | 'inactive'
+  const [generatedDeptCreds, setGeneratedDeptCreds] = useState(null);
 
   useEffect(() => {
     loadDepartments();
@@ -140,6 +142,13 @@ export default function AdminDepartments() {
 
       if (data.success) {
         toast.success("Department created with custom branding!");
+        if (data.generated_password) {
+          setGeneratedDeptCreds({
+            deptId: data.dept?.dept_id || newDeptId.toUpperCase(),
+            username: data.dept?.username || newDeptUsername.toLowerCase(),
+            password: data.generated_password
+          });
+        }
         setShowAddModal(false);
         setNewDeptId("");
         setNewDeptName("");
@@ -771,7 +780,7 @@ export default function AdminDepartments() {
                     type={showPassword ? "text" : "password"}
                     value={newDeptPassword}
                     onChange={(e) => setNewDeptPassword(e.target.value)}
-                    placeholder="Defaults to 'Dept@123'"
+                    placeholder="Leave blank to auto-generate secure password"
                     autoComplete="new-password"
                     style={{ width: "100%", padding: "12px", paddingRight: "40px", borderRadius: "8px", border: "1px solid #E5E7EB", outline: "none", fontSize: "14px" }}
                   />
@@ -1007,6 +1016,16 @@ export default function AdminDepartments() {
           setDeptForLogoUpdate(null);
         }}
         onCropComplete={handleExistingCropComplete}
+      />
+
+      <GeneratedPasswordModal
+        isOpen={Boolean(generatedDeptCreds)}
+        title="Department Account Created"
+        accountLabel={generatedDeptCreds ? `Department: ${generatedDeptCreds.deptId}` : ""}
+        identifier={generatedDeptCreds?.username}
+        password={generatedDeptCreds?.password}
+        note="Share this one-time generated password with the Department coordinator securely. It cannot be retrieved after closing."
+        onClose={() => setGeneratedDeptCreds(null)}
       />
 
       <style>{`

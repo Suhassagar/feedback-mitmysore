@@ -4,6 +4,7 @@ const { createSession } = require('./sessionController');
 const bcrypt = require('bcrypt');
 const { generateEmbedding, cosineSimilarity } = require('../utils/embedder');
 const { escapeSqlLike, sanitizeCsvCell, sanitizePromptText, maskSensitivePii } = require('../utils/sanitizer');
+const { resolveOnboardingPassword } = require('../utils/credentialGenerator');
 
 const FALLBACK_MODEL = "qwen/qwen3.8-27b";
 let rawModel = process.env.GROQ_MODEL || FALLBACK_MODEL;
@@ -1175,7 +1176,8 @@ const setupCopilotSocket = (io) => {
             return;
           }
           
-          const defaultPassword = await bcrypt.hash("Fac@2007", 10);
+          const resolvedPwd = resolveOnboardingPassword(null, 'DEFAULT_FACULTY_PASSWORD');
+          const defaultPassword = await bcrypt.hash(resolvedPwd.password, 10);
           const trx = await db.transaction();
           try {
             await trx('global_faculty').insert({
@@ -1196,7 +1198,10 @@ const setupCopilotSocket = (io) => {
               .ignore();
             await trx('global_pending_faculty_registrations').where({ id: pending.id }).del();
             await trx.commit();
-            socket.emit("copilot_stream", { text: `✅ Successfully approved ${pending.name} in ${pending.dept_id}. Their account is now active.` });
+            const pwdNote = resolvedPwd.isGenerated
+              ? ` Temporary one-time password: \`${resolvedPwd.password}\` (must be changed on first login).`
+              : '';
+            socket.emit("copilot_stream", { text: `✅ Successfully approved ${pending.name} in ${pending.dept_id}. Their account is now active.${pwdNote}` });
           } catch (e) {
             await trx.rollback();
             console.error("Faculty approval DB error:", e);

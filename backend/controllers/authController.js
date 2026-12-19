@@ -122,7 +122,8 @@ const facultyLogin = async (req, res) => {
 
     const isMatch = await bcrypt.compare(password, faculty.password);
     if (isMatch) {
-      const isDefaultPwd = (password === "Fac@2007") || Boolean(faculty.must_change_password);
+      const envDefaultFac = process.env.DEFAULT_FACULTY_PASSWORD;
+      const isDefaultPwd = Boolean(faculty.must_change_password) || Boolean(envDefaultFac && password === envDefaultFac);
       const deptIdUpper = (faculty.dept_id || '').toUpperCase();
 
       return req.session.regenerate(async (regenErr) => {

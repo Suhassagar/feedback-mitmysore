@@ -1,20 +1,26 @@
 const express = require('express');
+const crypto = require('crypto');
 const router = express.Router();
 const rateLimit = require('express-rate-limit');
 const vaultController = require('../controllers/vaultController');
 const { logSecurityAlert } = require('../utils/logger');
 
-// Cryptographic Stealth Gate Secret Handshake
-const STEALTH_GATE_SECRET = process.env.VAULT_GATE_SECRET || 'Mitm@AirGap@Stealth@2026';
-
 /**
  * Stealth Gatekeeper Middleware
- * Any scanner, bot, or public caller lacking the secret handshake header receives HTTP 404 Not Found,
- * disguising the endpoint so it appears completely non-existent.
+ * Any scanner, bot, or public caller lacking the configured secret handshake header
+ * receives HTTP 404 Not Found, disguising the endpoint (fails closed if unconfigured).
  */
 const stealthGatekeeper = (req, res, next) => {
-  const clientGate = req.headers['x-vault-stealth-gate'];
-  if (!clientGate || clientGate !== STEALTH_GATE_SECRET) {
+  const expectedGate = process.env.VAULT_GATE_SECRET || '';
+  const clientGate = typeof req.headers['x-vault-stealth-gate'] === 'string'
+    ? req.headers['x-vault-stealth-gate']
+    : '';
+  const isMatch =
+    expectedGate.length > 0 &&
+    clientGate.length === expectedGate.length &&
+    crypto.timingSafeEqual(Buffer.from(clientGate), Buffer.from(expectedGate));
+
+  if (!isMatch) {
     return res.status(404).json({
       status: 404,
       error: "Not Found",

@@ -50,8 +50,18 @@ export default function NotificationBell({ dept_id }) {
 
   const handleApprove = async (faculty_id) => {
     const res = await approveFaculty(faculty_id, dept_id);
-    if (res.success) toast.success(res.message);
-    else toast.error(res.message);
+    if (res.success) {
+      if (res.generated_password) {
+        toast.success(
+          `Approved ${faculty_id}. Temporary password: ${res.generated_password} (must change on first login)`,
+          { duration: 10000 }
+        );
+      } else {
+        toast.success(res.message);
+      }
+    } else {
+      toast.error(res.message);
+    }
   };
 
   const handleReject = async (faculty_id) => {

@@ -2,6 +2,7 @@ const db = require('../config/db');
 const bcrypt = require('bcrypt');
 const { logActivity } = require('../utils/logger');
 const { validateMagicBytes } = require('../utils/imageProcessor');
+const { resolveOnboardingPassword } = require('../utils/credentialGenerator');
 const cloudinary = require('cloudinary').v2;
 
 cloudinary.config({
@@ -19,7 +20,8 @@ const addFaculty = async (req, res) => {
   if (dept_id) dept_id = dept_id.toUpperCase();
 
   try {
-    const defaultPassword = await bcrypt.hash("Fac@2007", 10);
+    const resolvedPwd = resolveOnboardingPassword(req.body.password, 'DEFAULT_FACULTY_PASSWORD');
+    const defaultPassword = await bcrypt.hash(resolvedPwd.password, 10);
 
     // Insert into global_faculty
     await db('global_faculty').insert({
@@ -36,7 +38,10 @@ const addFaculty = async (req, res) => {
       .insert({ user_id: email, role: 'faculty', dept_id })
       .onConflict('user_id').ignore();
 
-    res.json({ success: true });
+    res.json({
+      success: true,
+      ...(resolvedPwd.isGenerated ? { generated_password: resolvedPwd.password } : {})
+    });
   } catch (err) {
     console.error("Error adding faculty:", err);
     res.status(500).json({ success: false, message: "Database error" });
@@ -127,7 +132,8 @@ const approveFaculty = async (req, res) => {
       }
     }
 
-    const defaultPassword = await bcrypt.hash("Fac@2007", 10);
+    const resolvedPwd = resolveOnboardingPassword(req.body.password, 'DEFAULT_FACULTY_PASSWORD');
+    const defaultPassword = await bcrypt.hash(resolvedPwd.password, 10);
 
     await trx('global_faculty').insert({
       faculty_id, dept_id, name, email, password: defaultPassword, must_change_password: true
@@ -140,7 +146,11 @@ const approveFaculty = async (req, res) => {
     await trx('global_pending_faculty_registrations').where({ id: pending_id }).del();
 
     await trx.commit();
-    res.json({ success: true, message: "Faculty approved and added." });
+    res.json({
+      success: true,
+      message: "Faculty approved and added.",
+      ...(resolvedPwd.isGenerated ? { generated_password: resolvedPwd.password } : {})
+    });
   } catch (err) {
     await trx.rollback();
     console.error("Error approving faculty:", err);
@@ -466,8 +476,10 @@ const bulkUploadFaculty = async (req, res) => {
   const trx = await db.transaction();
   try {
     let insertedCount = 0;
-    // Hash default password once before loop to prevent freezing Node.js event loop
-    const defaultPassword = await bcrypt.hash("Fac@2007", 10);
+    let newlyCreatedCount = 0;
+    // Hash onboarding temporary password once before loop to avoid blocking the Node.js event loop
+    const resolvedPwd = resolveOnboardingPassword(null, 'DEFAULT_FACULTY_PASSWORD');
+    const defaultPassword = await bcrypt.hash(resolvedPwd.password, 10);
     
     for (const f of faculty) {
       if (!f.faculty_id || !f.name) continue;
@@ -511,6 +523,7 @@ const bulkUploadFaculty = async (req, res) => {
           is_active: 1
         });
         insertedCount++;
+        newlyCreatedCount++;
       } else {
         // Update existing faculty name & reactivate if needed
         await trx('global_faculty')
@@ -540,7 +553,11 @@ const bulkUploadFaculty = async (req, res) => {
     }
 
     await trx.commit();
-    res.json({ message: "Bulk upload successful", inserted: insertedCount });
+    res.json({
+      message: "Bulk upload successful",
+      inserted: insertedCount,
+      ...(newlyCreatedCount > 0 && resolvedPwd.isGenerated ? { generated_password: resolvedPwd.password } : {})
+    });
   } catch (err) {
     await trx.rollback();
     console.error("Bulk Faculty Upload Error:", err);
