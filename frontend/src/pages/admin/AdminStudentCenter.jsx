@@ -11,6 +11,7 @@ export default function AdminStudentCenter() {
   const [searchTerm, setSearchTerm] = useState("");
   const [deptFilter, setDeptFilter] = useState("ALL");
   const [semFilter, setSemFilter] = useState("ALL");
+  const [enrollmentFilter, setEnrollmentFilter] = useState("ALL");
   const [page, setPage] = useState(1);
   const [totalPages, setTotalPages] = useState(1);
   const [totalCount, setTotalCount] = useState(0);
@@ -42,6 +43,7 @@ export default function AdminStudentCenter() {
         params.append("limit", limit);
         if (deptFilter !== "ALL") params.append("dept_id", deptFilter);
         if (semFilter !== "ALL") params.append("sem", semFilter);
+        if (enrollmentFilter !== "ALL") params.append("enrollment_status", enrollmentFilter);
         if (searchTerm.trim()) params.append("search", searchTerm.trim());
 
         const res = await apiClient.get(`/admin/global-students?${params.toString()}`, { withCredentials: true });
@@ -65,7 +67,7 @@ export default function AdminStudentCenter() {
 
     fetchStudents();
     return () => { isMounted = false; };
-  }, [page, deptFilter, semFilter, searchTerm]);
+  }, [page, deptFilter, semFilter, enrollmentFilter, searchTerm]);
 
   // Reset page to 1 when filters change
   const handleFilterChange = (setter, value) => {
@@ -202,6 +204,27 @@ export default function AdminStudentCenter() {
                 ))}
               </select>
             </div>
+
+            <div style={{ display: "flex", alignItems: "center", gap: "6px" }}>
+              <span style={{ color: "#64748B", fontSize: "13px", fontWeight: "500" }}>Status:</span>
+              <select
+                value={enrollmentFilter}
+                onChange={(e) => handleFilterChange(setEnrollmentFilter, e.target.value)}
+                style={{
+                  padding: "8px 12px",
+                  borderRadius: "10px",
+                  border: "1px solid #CBD5E1",
+                  background: "#ffffff",
+                  fontSize: "13px",
+                  color: "#1E293B",
+                  fontWeight: "500"
+                }}
+              >
+                <option value="ALL">All Students</option>
+                <option value="active">Active Only</option>
+                <option value="graduated">Graduated / Alumni</option>
+              </select>
+            </div>
           </div>
         </div>
 
@@ -246,9 +269,16 @@ export default function AdminStudentCenter() {
                           {s.dept_name || s.dept_id}
                         </td>
                         <td style={{ padding: "14px 18px" }}>
-                          <span style={{ background: "#F0FDF4", color: "#15803D", padding: "3px 8px", borderRadius: "12px", fontSize: "12px", fontWeight: "600" }}>
-                            Sem {s.sem}
-                          </span>
+                          <div style={{ display: "inline-flex", alignItems: "center", gap: "6px", flexWrap: "wrap" }}>
+                            <span style={{ background: "#F0FDF4", color: "#15803D", padding: "3px 8px", borderRadius: "12px", fontSize: "12px", fontWeight: "600" }}>
+                              Sem {s.sem}
+                            </span>
+                            {s.enrollment_status === "graduated" && (
+                              <span style={{ background: "#EFF6FF", color: "#1D4ED8", padding: "3px 8px", borderRadius: "12px", fontSize: "11px", fontWeight: "700" }}>
+                                Graduated
+                              </span>
+                            )}
+                          </div>
                         </td>
                         <td style={{ padding: "14px 18px" }}>
                           <span style={{ background: "#F3F4F6", color: "#374151", padding: "3px 8px", borderRadius: "6px", fontSize: "12px", fontWeight: "600" }}>

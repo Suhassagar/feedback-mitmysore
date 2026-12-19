@@ -5,10 +5,11 @@ import { toast } from "react-hot-toast";
 import PageTransition from "../components/PageTransition";
 import { 
   ArrowLeft, Upload, Trash2, Plus, Search, Mail, 
-  Users, Filter, GraduationCap, X, Edit2
+  Users, Filter, GraduationCap, X, Edit2, History, RotateCcw, Award, ArrowUpRight
 } from "lucide-react";
 import BulkUploadModal from "../components/BulkUploadModal";
 import EditStudentModal from "../components/EditStudentModal";
+import PromoteStudentsModal from "../components/PromoteStudentsModal";
 import { useAnalytics } from "../hooks/useAnalytics";
 import { useDepartmentName } from "../hooks/useDepartmentName";
 import ConfirmModal from "../components/ui/ConfirmModal";
@@ -37,6 +38,17 @@ function ManageStudents() {
   // Edit Student Modal State
   const [editingStudent, setEditingStudent] = useState(null);
 
+  // Promotion, Alumni & History States
+  const [graduatedStudents, setGraduatedStudents] = useState([]);
+  const [showAlumniView, setShowAlumniView] = useState(false);
+  const [alumniSearch, setAlumniSearch] = useState("");
+  const [promoteModalConfig, setPromoteModalConfig] = useState(null);
+  const [showPromotionHistory, setShowPromotionHistory] = useState(false);
+  const [promotionHistory, setPromotionHistory] = useState([]);
+  const [loadingHistory, setLoadingHistory] = useState(false);
+  const [revertTarget, setRevertTarget] = useState(null);
+  const [isReverting, setIsReverting] = useState(false);
+
   // Navigation & filtering states
   const [selectedSem, setSelectedSem] = useState(null);
   const [selectedStudents, setSelectedStudents] = useState([]);
@@ -58,13 +70,55 @@ function ManageStudents() {
   const fetchStudents = async () => {
     try {
       setLoading(true);
-      const res = await apiClient.get(`/students/${dept_id}`, { withCredentials: true });
-      setStudents(Array.isArray(res.data) ? res.data : (res.data?.data || []));
+      const [activeRes, graduatedRes] = await Promise.all([
+        apiClient.get(`/students/${dept_id}?enrollment_status=active`, { withCredentials: true }),
+        apiClient.get(`/students/${dept_id}?enrollment_status=graduated`, { withCredentials: true }).catch(() => ({ data: [] }))
+      ]);
+      setStudents(Array.isArray(activeRes.data) ? activeRes.data : (activeRes.data?.data || []));
+      const gradList = Array.isArray(graduatedRes.data) ? graduatedRes.data : (graduatedRes.data?.data || []);
+      setGraduatedStudents(gradList);
     } catch (err) {
       console.error(err);
       toast.error("Failed to load students");
     } finally {
       setLoading(false);
+    }
+  };
+
+  const openPromotionHistory = async () => {
+    setShowPromotionHistory(true);
+    try {
+      setLoadingHistory(true);
+      const res = await apiClient.get(`/students/promotions/${dept_id}`, { withCredentials: true });
+      setPromotionHistory(Array.isArray(res.data) ? res.data : []);
+    } catch {
+      toast.error("Failed to load promotion history");
+    } finally {
+      setLoadingHistory(false);
+    }
+  };
+
+  const confirmRevertPromotion = async () => {
+    if (!revertTarget) return;
+    try {
+      setIsReverting(true);
+      const res = await apiClient.post(
+        `/students/promotions/${revertTarget.promotion_id}/revert`,
+        {},
+        { withCredentials: true }
+      );
+      toast.success(res.data?.message || "Promotion reverted successfully");
+      setRevertTarget(null);
+      fetchStudents();
+      if (loadAnalytics) loadAnalytics();
+      if (showPromotionHistory) {
+        const histRes = await apiClient.get(`/students/promotions/${dept_id}`, { withCredentials: true });
+        setPromotionHistory(Array.isArray(histRes.data) ? histRes.data : []);
+      }
+    } catch (err) {
+      toast.error(err.response?.data?.error || "Failed to revert promotion");
+    } finally {
+      setIsReverting(false);
     }
   };
 
@@ -447,11 +501,14 @@ function ManageStudents() {
           `}
         </style>
 
-        {/* BREADCRUMB NAVIGATION (When inside a semester) */}
-        {selectedSem && (
+        {/* BREADCRUMB NAVIGATION (When inside a semester or alumni view) */}
+        {(selectedSem || showAlumniView) && (
           <div className="breadcrumb-nav" style={{ display: "flex", alignItems: "center", gap: "8px", marginBottom: "8px" }}>
             <span 
-              onClick={() => setSelectedSem(null)} 
+              onClick={() => {
+                setSelectedSem(null);
+                setShowAlumniView(false);
+              }} 
               style={{ 
                 display: "flex", 
                 alignItems: "center", 
@@ -469,66 +526,258 @@ function ManageStudents() {
             </span>
             <span style={{ color: "var(--border-color)", fontSize: "13px" }}>/</span>
             <span style={{ fontSize: "13px", fontWeight: "700", color: "var(--text-primary)" }}>
-              Semester {selectedSem}
+              {showAlumniView ? "Graduated / Alumni" : `Semester ${selectedSem}`}
             </span>
           </div>
         )}
 
         {/* HEADER SECTION */}
-        <div className="page-main-header" style={{ marginBottom: "16px" }}>
-          <h2 className="title-large text-gradient page-main-title" style={{ margin: "0 0 4px 0" }}>
-            {selectedSem ? `Semester ${selectedSem} Students` : "Student Roster"}
-          </h2>
-          <p className="page-main-subtitle" style={{ color: "var(--text-secondary)", margin: 0 }}>
-            {selectedSem 
-              ? `Department of ${deptName || dept_id} • Manage enrolled students and section assignments.` 
-              : `Department of ${deptName || dept_id} • Select a semester to view and manage students.`}
-          </p>
+        <div className="page-main-header" style={{ marginBottom: "16px", display: "flex", justifyContent: "space-between", alignItems: "flex-start", flexWrap: "wrap", gap: "12px" }}>
+          <div>
+            <h2 className="title-large text-gradient page-main-title" style={{ margin: "0 0 4px 0" }}>
+              {showAlumniView
+                ? "Graduated / Alumni Students"
+                : selectedSem
+                  ? `Semester ${selectedSem} Students`
+                  : "Student Roster"}
+            </h2>
+            <p className="page-main-subtitle" style={{ color: "var(--text-secondary)", margin: 0 }}>
+              {showAlumniView
+                ? `Department of ${deptName || dept_id} • Completed cohorts whose feedback history is preserved.`
+                : selectedSem 
+                  ? `Department of ${deptName || dept_id} • Manage enrolled students and section assignments.` 
+                  : `Department of ${deptName || dept_id} • Select a semester to view, manage, or promote students.`}
+            </p>
+          </div>
+
+          {!showAlumniView && (
+            <div style={{ display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
+              {!selectedSem && (
+                <>
+                  <button
+                    type="button"
+                    className="btn hoverable"
+                    onClick={openPromotionHistory}
+                    style={{
+                      display: "inline-flex",
+                      alignItems: "center",
+                      gap: "6px",
+                      height: "38px",
+                      padding: "0 14px",
+                      background: "var(--card-bg)",
+                      border: "1px solid var(--border-color)",
+                      color: "var(--text-primary)",
+                      fontWeight: "600",
+                      fontSize: "13px"
+                    }}
+                  >
+                    <History size={15} /> Promotion History
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-primary hoverable"
+                    onClick={() => setPromoteModalConfig({ initialSem: null, selectedUsns: [] })}
+                    style={{
+                      display: "inline-flex",
+                      alignItems: "center",
+                      gap: "6px",
+                      height: "38px",
+                      padding: "0 16px",
+                      fontWeight: "600",
+                      fontSize: "13px"
+                    }}
+                  >
+                    <ArrowUpRight size={16} /> Promote Semester
+                  </button>
+                </>
+              )}
+              {selectedSem && semesterStudents.length > 0 && (
+                <button
+                  type="button"
+                  className="btn btn-primary hoverable"
+                  onClick={() => setPromoteModalConfig({ initialSem: parseInt(selectedSem, 10), selectedUsns: [] })}
+                  style={{
+                    display: "inline-flex",
+                    alignItems: "center",
+                    gap: "6px",
+                    height: "38px",
+                    padding: "0 16px",
+                    fontWeight: "600",
+                    fontSize: "13px"
+                  }}
+                >
+                  <ArrowUpRight size={16} /> Promote Sem {selectedSem}
+                </button>
+              )}
+            </div>
+          )}
         </div>
 
-        {/* SEMESTER GRID VIEW (When no semester is selected) */}
-        {!selectedSem && (
-          <div className="sem-grid-container">
-            {[1, 2, 3, 4, 5, 6, 7, 8].map(sem => {
-              const count = students.filter(s => parseInt(s.sem, 10) === sem).length;
-              return (
-                <div 
-                  key={sem} 
-                  className="card hoverable sem-card-item" 
-                  onClick={() => setSelectedSem(sem)}
+        {/* ALUMNI / GRADUATED DIRECTORY VIEW */}
+        {!selectedSem && showAlumniView && (
+          <div style={{ display: "flex", flexDirection: "column", gap: "14px" }}>
+            <div className="student-search-box">
+              <Search size={16} className="student-search-icon" />
+              <input
+                type="text"
+                placeholder="Search alumni by USN, Name, or Email..."
+                value={alumniSearch}
+                onChange={(e) => setAlumniSearch(e.target.value)}
+              />
+              {alumniSearch && (
+                <button
+                  type="button"
+                  className="student-search-clear"
+                  onClick={() => setAlumniSearch("")}
+                  aria-label="Clear alumni search"
                 >
-                  <div className="sem-card-icon" style={{ 
-                    width: "44px", 
-                    height: "44px", 
-                    borderRadius: "12px", 
-                    background: count > 0 ? "rgba(37, 99, 235, 0.1)" : "var(--hover-bg)", 
-                    display: "flex", 
-                    alignItems: "center", 
-                    justifyContent: "center",
-                    color: count > 0 ? "var(--primary)" : "var(--text-secondary)"
-                  }}>
-                    <GraduationCap size={22} />
-                  </div>
-                  <div>
-                    <h3 className="sem-card-title" style={{ margin: "0 0 4px 0", fontSize: "17px", fontWeight: "700", color: "var(--text-primary)" }}>
-                      Semester {sem}
-                    </h3>
-                    <span style={{ 
-                      display: "inline-block",
-                      fontSize: "12px", 
-                      fontWeight: "600",
-                      color: count > 0 ? "var(--primary)" : "var(--text-secondary)", 
-                      backgroundColor: count > 0 ? "rgba(37, 99, 235, 0.08)" : "var(--hover-bg)", 
-                      padding: "2px 10px", 
-                      borderRadius: "var(--radius-badge)"
+                  <X size={15} />
+                </button>
+              )}
+            </div>
+
+            <div className="card" style={{ padding: 0, overflow: "hidden" }}>
+              {graduatedStudents.length === 0 ? (
+                <EmptyState
+                  icon={Award}
+                  title="No Graduated Alumni Yet"
+                  description="When final-semester students are promoted to Graduated / Alumni, they appear here while preserving all historical feedback records."
+                />
+              ) : (
+                <div className="table-responsive-wrapper">
+                  <table style={{ width: "100%", borderCollapse: "collapse", fontSize: "14px", textAlign: "left" }}>
+                    <thead>
+                      <tr style={{ backgroundColor: "var(--hover-bg)", borderBottom: "1px solid var(--border-color)" }}>
+                        <th style={{ padding: "12px 16px", color: "var(--text-secondary)", fontSize: "12px", fontWeight: "700", textTransform: "uppercase" }}>USN</th>
+                        <th style={{ padding: "12px 16px", color: "var(--text-secondary)", fontSize: "12px", fontWeight: "700", textTransform: "uppercase" }}>Name</th>
+                        <th style={{ padding: "12px 16px", color: "var(--text-secondary)", fontSize: "12px", fontWeight: "700", textTransform: "uppercase" }}>Last Sem / Sec</th>
+                        <th style={{ padding: "12px 16px", color: "var(--text-secondary)", fontSize: "12px", fontWeight: "700", textTransform: "uppercase" }}>Status</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {graduatedStudents
+                        .filter((st) => {
+                          const q = alumniSearch.trim().toLowerCase();
+                          if (!q) return true;
+                          return (
+                            st.usn.toLowerCase().includes(q) ||
+                            (st.name && st.name.toLowerCase().includes(q)) ||
+                            (st.email && st.email.toLowerCase().includes(q))
+                          );
+                        })
+                        .map((st, idx, arr) => (
+                          <tr
+                            key={st.usn}
+                            style={{ borderBottom: idx === arr.length - 1 ? "none" : "1px solid var(--border-color)" }}
+                          >
+                            <td style={{ padding: "12px 16px", fontFamily: "monospace", fontWeight: "600" }}>{st.usn}</td>
+                            <td style={{ padding: "12px 16px", fontWeight: "600" }}>{st.name}</td>
+                            <td style={{ padding: "12px 16px", color: "var(--text-secondary)" }}>
+                              Sem {st.sem} • Sec {st.section}
+                            </td>
+                            <td style={{ padding: "12px 16px" }}>
+                              <span style={{ background: "rgba(37, 99, 235, 0.1)", color: "var(--primary)", padding: "3px 10px", borderRadius: "999px", fontSize: "12px", fontWeight: "700" }}>
+                                Graduated
+                              </span>
+                            </td>
+                          </tr>
+                        ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </div>
+          </div>
+        )}
+
+        {/* SEMESTER GRID VIEW (When no semester is selected) */}
+        {!selectedSem && !showAlumniView && (
+          <>
+            <div className="sem-grid-container">
+              {[1, 2, 3, 4, 5, 6, 7, 8].map(sem => {
+                const count = students.filter(s => parseInt(s.sem, 10) === sem).length;
+                return (
+                  <div 
+                    key={sem} 
+                    className="card hoverable sem-card-item" 
+                    onClick={() => setSelectedSem(sem)}
+                  >
+                    <div className="sem-card-icon" style={{ 
+                      width: "44px", 
+                      height: "44px", 
+                      borderRadius: "12px", 
+                      background: count > 0 ? "rgba(37, 99, 235, 0.1)" : "var(--hover-bg)", 
+                      display: "flex", 
+                      alignItems: "center", 
+                      justifyContent: "center",
+                      color: count > 0 ? "var(--primary)" : "var(--text-secondary)"
                     }}>
-                      {count} Students
-                    </span>
+                      <GraduationCap size={22} />
+                    </div>
+                    <div>
+                      <h3 className="sem-card-title" style={{ margin: "0 0 4px 0", fontSize: "17px", fontWeight: "700", color: "var(--text-primary)" }}>
+                        Semester {sem}
+                      </h3>
+                      <span style={{ 
+                        display: "inline-block",
+                        fontSize: "12px", 
+                        fontWeight: "600",
+                        color: count > 0 ? "var(--primary)" : "var(--text-secondary)", 
+                        backgroundColor: count > 0 ? "rgba(37, 99, 235, 0.08)" : "var(--hover-bg)", 
+                        padding: "2px 10px", 
+                        borderRadius: "var(--radius-badge)"
+                      }}>
+                        {count} Students
+                      </span>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+
+            {/* GRADUATED / ALUMNI SUMMARY BAR */}
+            <div
+              className="card hoverable"
+              onClick={() => setShowAlumniView(true)}
+              style={{
+                padding: "14px 18px",
+                display: "flex",
+                justifyContent: "space-between",
+                alignItems: "center",
+                flexWrap: "wrap",
+                gap: "12px",
+                cursor: "pointer"
+              }}
+            >
+              <div style={{ display: "flex", alignItems: "center", gap: "12px" }}>
+                <div
+                  style={{
+                    width: "40px",
+                    height: "40px",
+                    borderRadius: "10px",
+                    background: "rgba(37, 99, 235, 0.1)",
+                    color: "var(--primary)",
+                    display: "flex",
+                    alignItems: "center",
+                    justifyContent: "center"
+                  }}
+                >
+                  <Award size={20} />
+                </div>
+                <div>
+                  <div style={{ fontSize: "15px", fontWeight: "700", color: "var(--text-primary)" }}>
+                    Graduated / Alumni Directory
+                  </div>
+                  <div style={{ fontSize: "12.5px", color: "var(--text-secondary)" }}>
+                    Preserved records of graduated cohorts ({graduatedStudents.length} alumni student{graduatedStudents.length === 1 ? "" : "s"})
                   </div>
                 </div>
-              );
-            })}
-          </div>
+              </div>
+              <span style={{ fontSize: "13px", fontWeight: "700", color: "var(--primary)" }}>
+                View Alumni →
+              </span>
+            </div>
+          </>
         )}
 
         {/* ROSTER VIEW (When semester is selected) */}
@@ -719,20 +968,27 @@ function ManageStudents() {
                 gap: "10px", 
                 padding: "10px 16px", 
                 borderRadius: "var(--radius-btn)", 
-                background: "#FEF2F2", 
-                border: "1px solid #FECACA",
+                background: "#EFF6FF", 
+                border: "1px solid #BFDBFE",
                 flexWrap: "wrap"
               }}>
-                <span style={{ fontSize: "13px", fontWeight: "600", color: "var(--danger)" }}>
+                <span style={{ fontSize: "13px", fontWeight: "600", color: "var(--primary)" }}>
                   {selectedStudents.length} student{selectedStudents.length > 1 ? "s" : ""} selected
                 </span>
-                <div style={{ display: "flex", gap: "8px" }}>
+                <div style={{ display: "flex", gap: "8px", flexWrap: "wrap" }}>
                   <button 
                     className="btn" 
-                    style={{ padding: "5px 12px", fontSize: "12px", background: "white", border: "1px solid #FECACA", color: "var(--text-secondary)" }}
+                    style={{ padding: "5px 12px", fontSize: "12px", background: "white", border: "1px solid #BFDBFE", color: "var(--text-secondary)" }}
                     onClick={() => setSelectedStudents([])}
                   >
                     Clear
+                  </button>
+                  <button
+                    className="btn btn-primary"
+                    style={{ padding: "5px 14px", fontSize: "12px", display: "flex", alignItems: "center", gap: "6px" }}
+                    onClick={() => setPromoteModalConfig({ initialSem: parseInt(selectedSem, 10), selectedUsns: selectedStudents })}
+                  >
+                    <ArrowUpRight size={14} /> Promote Selected
                   </button>
                   <button 
                     className="btn btn-delete" 
@@ -1020,6 +1276,142 @@ function ManageStudents() {
           }}
         />
       )}
+
+      {promoteModalConfig && (
+        <PromoteStudentsModal
+          isOpen={Boolean(promoteModalConfig)}
+          dept_id={dept_id}
+          students={students}
+          initialSem={promoteModalConfig.initialSem}
+          selectedUsns={promoteModalConfig.selectedUsns}
+          onClose={() => setPromoteModalConfig(null)}
+          onSuccess={() => {
+            setSelectedStudents([]);
+            fetchStudents();
+            if (loadAnalytics) loadAnalytics();
+          }}
+        />
+      )}
+
+      {/* PROMOTION HISTORY & UNDO MODAL */}
+      {showPromotionHistory && (
+        <div
+          style={{
+            position: "fixed",
+            inset: 0,
+            zIndex: 1150,
+            backgroundColor: "rgba(15, 23, 42, 0.55)",
+            backdropFilter: "blur(4px)",
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "center",
+            padding: "16px"
+          }}
+          onClick={() => setShowPromotionHistory(false)}
+        >
+          <div
+            className="card"
+            style={{ width: "100%", maxWidth: "660px", maxHeight: "85vh", display: "flex", flexDirection: "column", padding: 0, overflow: "hidden" }}
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div style={{ padding: "16px 20px", borderBottom: "1px solid var(--border-color)", display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+              <div>
+                <h3 style={{ margin: 0, fontSize: "16px", fontWeight: "700" }}>Semester Promotion History</h3>
+                <p style={{ margin: 0, fontSize: "12px", color: "var(--text-secondary)" }}>
+                  Undo a recent promotion batch if students were moved by mistake
+                </p>
+              </div>
+              <button
+                onClick={() => setShowPromotionHistory(false)}
+                style={{ background: "transparent", border: "none", cursor: "pointer", color: "var(--text-secondary)" }}
+                aria-label="Close history modal"
+              >
+                <X size={20} />
+              </button>
+            </div>
+
+            <div style={{ padding: "16px 20px", overflowY: "auto", flex: 1 }}>
+              {loadingHistory ? (
+                <div className="skeleton" style={{ height: "160px", width: "100%" }} />
+              ) : promotionHistory.length === 0 ? (
+                <EmptyState
+                  icon={History}
+                  title="No Promotion Batches Yet"
+                  description="Completed semester promotions will appear here with an option to safely undo if needed."
+                />
+              ) : (
+                <div style={{ display: "flex", flexDirection: "column", gap: "10px" }}>
+                  {promotionHistory.map((item) => {
+                    const isReverted = Boolean(item.reverted_at);
+                    return (
+                      <div
+                        key={item.promotion_id}
+                        style={{
+                          padding: "12px 14px",
+                          borderRadius: "10px",
+                          border: "1px solid var(--border-color)",
+                          display: "flex",
+                          justifyContent: "space-between",
+                          alignItems: "center",
+                          gap: "12px",
+                          flexWrap: "wrap",
+                          opacity: isReverted ? 0.65 : 1
+                        }}
+                      >
+                        <div>
+                          <div style={{ fontSize: "13.5px", fontWeight: "700", color: "var(--text-primary)" }}>
+                            {item.summary_label}
+                          </div>
+                          <div style={{ fontSize: "12px", color: "var(--text-secondary)", marginTop: "2px" }}>
+                            {new Date(item.created_at).toLocaleString()} • By {item.promoted_by || "Coordinator"}
+                          </div>
+                        </div>
+                        {isReverted ? (
+                          <span style={{ fontSize: "11.5px", fontWeight: "700", color: "var(--text-secondary)", background: "var(--hover-bg)", padding: "4px 10px", borderRadius: "999px" }}>
+                            Reverted
+                          </span>
+                        ) : (
+                          <button
+                            type="button"
+                            className="btn"
+                            onClick={() => setRevertTarget(item)}
+                            style={{
+                              display: "inline-flex",
+                              alignItems: "center",
+                              gap: "5px",
+                              padding: "6px 12px",
+                              fontSize: "12px",
+                              background: "#FEF2F2",
+                              color: "#DC2626",
+                              border: "1px solid #FECACA",
+                              fontWeight: "600"
+                            }}
+                          >
+                            <RotateCcw size={13} /> Undo
+                          </button>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* CONFIRM UNDO PROMOTION MODAL */}
+      <ConfirmModal
+        isOpen={Boolean(revertTarget)}
+        onClose={() => setRevertTarget(null)}
+        onConfirm={confirmRevertPromotion}
+        title="Undo Student Promotion"
+        message={`Revert "${revertTarget?.summary_label || ""}"?`}
+        subtext="All students in this batch will be restored to their previous semester, section, and enrollment status."
+        confirmText="Yes, Undo Promotion"
+        isDestructive={true}
+        isLoading={isReverting}
+      />
     </PageTransition>
   );
 }

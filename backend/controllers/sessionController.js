@@ -60,9 +60,12 @@ const createSession = async (req, res) => {
 
   const trx = await db.transaction();
   try {
-    // GATE 1: Student Check (case/type-safe)
+    // GATE 1: Student Check (case/type-safe, active enrollment only)
     const students = await trx('global_students')
       .whereRaw('UPPER(dept_id) = ? AND sem = ? AND UPPER(TRIM(section)) = ?', [dept_id, sem, section])
+      .where(function() {
+        this.where('enrollment_status', 'active').orWhereNull('enrollment_status');
+      })
       .count('* as count')
       .first();
       
@@ -105,14 +108,20 @@ const createSession = async (req, res) => {
       session_id, sem, section, dept_id, status: "active", total_cycles: totalCycles
     });
     
-    // ACTIVE TRACKING: Bind all eligible students to this new session immediately
+    // ACTIVE TRACKING: Bind all eligible active students to this new session immediately
     await trx('global_students')
       .whereRaw('UPPER(dept_id) = ? AND sem = ? AND UPPER(TRIM(section)) = ?', [dept_id, sem, section])
+      .where(function() {
+        this.where('enrollment_status', 'active').orWhereNull('enrollment_status');
+      })
       .update({ session_id, feedback_given: 'missing' });
 
     // Initialize Cycle 1 tracking records as 'missing'
     const eligibleStudents = await trx('global_students')
       .whereRaw('UPPER(dept_id) = ? AND sem = ? AND UPPER(TRIM(section)) = ?', [dept_id, sem, section])
+      .where(function() {
+        this.where('enrollment_status', 'active').orWhereNull('enrollment_status');
+      })
       .select('usn');
     
     if (eligibleStudents.length > 0) {
@@ -192,6 +201,9 @@ const getSessions = async (req, res) => {
     const studentCountQuery = db('global_students')
       .select('dept_id', 'sem', 'section')
       .count('* as cnt')
+      .where(function() {
+        this.where('enrollment_status', 'active').orWhereNull('enrollment_status');
+      })
       .groupBy('dept_id', 'sem', 'section');
     if (dept_id) {
       studentCountQuery.where({ dept_id: normalizedDept });
@@ -875,11 +887,15 @@ const getArchivedSessions = async (req, res) => {
         's.session_id', 's.sem', 's.section', 's.status', 's.dept_id', 's.is_archived',
         db.raw("DATE_FORMAT(s.created_at, '%Y-%m-%d %H:%i:%s') AS created_at"),
         db.raw("DATE_FORMAT(s.archived_at, '%Y-%m-%d %H:%i:%s') AS archived_at"),
-        db.raw(`(
-          SELECT COUNT(*) FROM global_students st 
-          WHERE UPPER(st.dept_id) = UPPER(s.dept_id) 
-            AND st.sem = s.sem 
-            AND UPPER(TRIM(st.section)) = UPPER(TRIM(s.section))
+        db.raw(`COALESCE(
+          NULLIF((SELECT COUNT(DISTINCT tr.student_usn) FROM global_student_cycle_tracking tr WHERE tr.session_id = s.session_id), 0),
+          (
+            SELECT COUNT(*) FROM global_students st 
+            WHERE UPPER(st.dept_id) = UPPER(s.dept_id) 
+              AND st.sem = s.sem 
+              AND UPPER(TRIM(st.section)) = UPPER(TRIM(s.section))
+          ),
+          0
         ) as total_students`),
         db.raw(`(
           SELECT COALESCE(
@@ -1034,38 +1050,80 @@ const trackSession = async (req, res) => {
         .update({ session_id: session.session_id, feedback_given: 'missing' });
     }
 
-    // Query per-cycle tracking records for targetCycle (preserves Cycle 1 history without collision)
-    const trackRows = await db('global_students as st')
-      .leftJoin('global_student_cycle_tracking as tr', function() {
-        this.on('st.usn', '=', 'tr.student_usn')
-          .andOn('tr.session_id', '=', db.raw('?', [session_id]))
-          .andOn('tr.cycle_number', '=', db.raw('?', [targetCycle]));
-      })
-      .leftJoin('global_student_cycle_submissions as sub', function() {
-        this.on('st.usn', '=', 'sub.student_usn')
-          .andOn('sub.session_id', '=', db.raw('?', [session_id]))
-          .andOn('sub.cycle_number', '=', db.raw('?', [targetCycle]));
-      })
-      .whereRaw('UPPER(st.dept_id) = ? AND st.sem = ? AND UPPER(TRIM(st.section)) = ?', [
-        session.dept_id.toUpperCase(), session.sem, String(session.section).trim().toUpperCase()
-      ])
-      .select(
-        'st.usn',
-        'st.name',
-        'st.email',
-        'st.sem',
-        'st.section',
-        db.raw(`
-          CASE 
-            WHEN sub.student_usn IS NOT NULL OR tr.status = 'done' THEN 'done'
-            WHEN tr.status = 'pending' THEN 'pending'
-            ELSE 'missing'
-          END as status
-        `),
-        'tr.first_login_at',
-        'tr.completed_at'
-      )
-      .orderBy('st.usn', 'asc');
+    // Preserve historical roster for non-active/archived sessions even after students promote to next sem
+    let trackRows = [];
+    if (session.status !== 'active') {
+      const historicalRows = await db('global_student_cycle_tracking as tr')
+        .leftJoin('global_students as st', function() {
+          this.on(db.raw('UPPER(TRIM(tr.student_usn)) = UPPER(TRIM(st.usn))'))
+            .andOn(db.raw('UPPER(TRIM(tr.dept_id)) = UPPER(TRIM(st.dept_id))'));
+        })
+        .leftJoin('global_student_cycle_submissions as sub', function() {
+          this.on(db.raw('UPPER(TRIM(tr.student_usn)) = UPPER(TRIM(sub.student_usn))'))
+            .andOn('sub.session_id', '=', 'tr.session_id')
+            .andOn('sub.cycle_number', '=', 'tr.cycle_number');
+        })
+        .where({ 'tr.session_id': session_id, 'tr.cycle_number': targetCycle })
+        .select(
+          'tr.student_usn as usn',
+          db.raw('COALESCE(st.name, tr.student_usn) as name'),
+          'st.email',
+          db.raw('? as sem', [session.sem]),
+          db.raw('? as section', [session.section]),
+          db.raw(`
+            CASE 
+              WHEN sub.student_usn IS NOT NULL OR tr.status = 'done' THEN 'done'
+              WHEN tr.status = 'pending' THEN 'pending'
+              ELSE 'missing'
+            END as status
+          `),
+          'tr.first_login_at',
+          'tr.completed_at'
+        )
+        .orderBy('tr.student_usn', 'asc');
+
+      if (historicalRows.length > 0) {
+        trackRows = historicalRows;
+      }
+    }
+
+    if (trackRows.length === 0) {
+      // Query per-cycle tracking records for targetCycle (preserves Cycle 1 history without collision)
+      trackRows = await db('global_students as st')
+        .leftJoin('global_student_cycle_tracking as tr', function() {
+          this.on('st.usn', '=', 'tr.student_usn')
+            .andOn('tr.session_id', '=', db.raw('?', [session_id]))
+            .andOn('tr.cycle_number', '=', db.raw('?', [targetCycle]));
+        })
+        .leftJoin('global_student_cycle_submissions as sub', function() {
+          this.on('st.usn', '=', 'sub.student_usn')
+            .andOn('sub.session_id', '=', db.raw('?', [session_id]))
+            .andOn('sub.cycle_number', '=', db.raw('?', [targetCycle]));
+        })
+        .whereRaw('UPPER(st.dept_id) = ? AND st.sem = ? AND UPPER(TRIM(st.section)) = ?', [
+          session.dept_id.toUpperCase(), session.sem, String(session.section).trim().toUpperCase()
+        ])
+        .where(function() {
+          this.where('st.enrollment_status', 'active').orWhereNull('st.enrollment_status');
+        })
+        .select(
+          'st.usn',
+          'st.name',
+          'st.email',
+          'st.sem',
+          'st.section',
+          db.raw(`
+            CASE 
+              WHEN sub.student_usn IS NOT NULL OR tr.status = 'done' THEN 'done'
+              WHEN tr.status = 'pending' THEN 'pending'
+              ELSE 'missing'
+            END as status
+          `),
+          'tr.first_login_at',
+          'tr.completed_at'
+        )
+        .orderBy('st.usn', 'asc');
+    }
     
     // Auto-heal missing tracking rows if any student row was not yet created for targetCycle
     const missingTrackRows = trackRows.filter(r => !r.first_login_at && !r.completed_at && r.status === 'missing');
@@ -1128,7 +1186,7 @@ const notifyStudents = async (req, res) => {
 
     const dept_id = (req.session?.dept_id || req.body?.dept_id || session.dept_id || '').toUpperCase();
 
-    // Auto-heal: Ensure all students in this sem/section are bound to the active session
+    // Auto-heal: Ensure all active students in this sem/section are bound to the active session
     if (session.status === 'active') {
       await db('global_students')
         .whereRaw('UPPER(dept_id) = ? AND sem = ? AND UPPER(TRIM(section)) = ?', [
@@ -1136,6 +1194,9 @@ const notifyStudents = async (req, res) => {
           session.sem, 
           session.section.toUpperCase()
         ])
+        .where(function() {
+          this.where('enrollment_status', 'active').orWhereNull('enrollment_status');
+        })
         .update({ session_id: session.session_id, feedback_given: 'missing' });
     }
 
@@ -1146,6 +1207,9 @@ const notifyStudents = async (req, res) => {
         session.sem, 
         session.section.toUpperCase()
       ])
+      .where(function() {
+        this.where('enrollment_status', 'active').orWhereNull('enrollment_status');
+      })
       .whereNotNull('email')
       .andWhere('email', '!=', '');
 

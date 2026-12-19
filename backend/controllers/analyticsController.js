@@ -16,12 +16,12 @@ const getDepartmentAnalytics = async (req, res) => {
       .first();
 
     const completedResult = await db('global_students')
-      .whereRaw('UPPER(TRIM(dept_id)) = ? AND feedback_given = ?', [cleanDeptId, 'done'])
+      .whereRaw("UPPER(TRIM(dept_id)) = ? AND feedback_given = ? AND (enrollment_status IS NULL OR enrollment_status = 'active')", [cleanDeptId, 'done'])
       .count('* as completed_feedbacks')
       .first();
 
     const totalResult = await db('global_students')
-      .whereRaw('UPPER(TRIM(dept_id)) = ?', [cleanDeptId])
+      .whereRaw("UPPER(TRIM(dept_id)) = ? AND (enrollment_status IS NULL OR enrollment_status = 'active')", [cleanDeptId])
       .count('* as total_students')
       .first();
 
@@ -902,7 +902,7 @@ const getDepartmentExportSummary = async (req, res) => {
         .whereRaw('UPPER(TRIM(dept_id)) = ?', [cleanDeptId])
         .select('status', 'total_cycles'),
       db('global_students')
-        .whereRaw('UPPER(TRIM(dept_id)) = ?', [cleanDeptId])
+        .whereRaw("UPPER(TRIM(dept_id)) = ? AND (enrollment_status IS NULL OR enrollment_status = 'active')", [cleanDeptId])
         .select(
           db.raw('COUNT(*) as total_students'),
           db.raw("SUM(CASE WHEN feedback_given = 'done' THEN 1 ELSE 0 END) as completed_students")

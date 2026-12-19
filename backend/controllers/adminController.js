@@ -14,12 +14,12 @@ const getGlobalMetrics = async (req, res) => {
       completedCount,
       totalAssignedCount
     ] = await Promise.all([
-      db('global_students').count('* as c').first(),
+      db('global_students').where(function() { this.where('enrollment_status', 'active').orWhereNull('enrollment_status'); }).count('* as c').first(),
       db('global_faculty').count('* as c').first(),
       db('global_sessions').where({ status: 'active' }).count('* as c').first(),
       db('global_student_feedback').where('is_genuine', true).avg('rating as a').count('* as c').first(),
-      db('global_students').where({ feedback_given: 'done' }).count('* as c').first(),
-      db('global_students').whereNotNull('session_id').count('* as c').first()
+      db('global_students').where({ feedback_given: 'done' }).where(function() { this.where('enrollment_status', 'active').orWhereNull('enrollment_status'); }).count('* as c').first(),
+      db('global_students').whereNotNull('session_id').where(function() { this.where('enrollment_status', 'active').orWhereNull('enrollment_status'); }).count('* as c').first()
     ]);
 
     const totalStudents = studentsCount?.c || 0;
@@ -69,12 +69,20 @@ const getGlobalStudents = async (req, res) => {
     const sem = req.query.sem ? parseInt(req.query.sem, 10) : null;
     const dept_id = req.query.dept_id ? String(req.query.dept_id).trim().toUpperCase() : null;
     const search = req.query.search ? String(req.query.search).trim() : null;
+    const enrollmentStatus = req.query.enrollment_status ? String(req.query.enrollment_status).trim().toLowerCase() : 'all';
 
     let baseQuery = db('global_students as s')
       .join('department as d', 's.dept_id', 'd.dept_id');
 
     if (dept_id) baseQuery = baseQuery.where('s.dept_id', dept_id);
     if (sem) baseQuery = baseQuery.where('s.sem', sem);
+    if (enrollmentStatus === 'active') {
+      baseQuery = baseQuery.where(function() {
+        this.where('s.enrollment_status', 'active').orWhereNull('s.enrollment_status');
+      });
+    } else if (enrollmentStatus === 'graduated') {
+      baseQuery = baseQuery.where('s.enrollment_status', 'graduated');
+    }
     if (search) {
       const safeSearch = escapeSqlLike(search);
       baseQuery = baseQuery.where(function() {
@@ -87,7 +95,7 @@ const getGlobalStudents = async (req, res) => {
       const countRes = await baseQuery.clone().count('* as count').first();
       const rows = await baseQuery
         .clone()
-        .select('s.usn', 's.name', 's.sem', 's.section', 's.dept_id', 'd.dept_name')
+        .select('s.usn', 's.name', 's.sem', 's.section', 's.dept_id', 's.enrollment_status', 'd.dept_name')
         .orderBy(['s.sem', 's.usn'])
         .limit(limit)
         .offset(offset);
@@ -104,7 +112,7 @@ const getGlobalStudents = async (req, res) => {
     }
 
     const rows = await baseQuery
-      .select('s.usn', 's.name', 's.sem', 's.section', 's.dept_id', 'd.dept_name')
+      .select('s.usn', 's.name', 's.sem', 's.section', 's.dept_id', 's.enrollment_status', 'd.dept_name')
       .orderBy(['s.sem', 's.usn']);
 
     res.json(rows);
@@ -166,7 +174,7 @@ const getDepartmentSummaries = async (req, res) => {
       ratingStats
     ] = await Promise.all([
       db('department').select('dept_id', 'dept_name', 'is_active', 'logo_url', 'brand_color', 'brand_accent', 'logo_lqip'),
-      db('global_students').select('dept_id').count('* as count').groupBy('dept_id'),
+      db('global_students').where(function() { this.where('enrollment_status', 'active').orWhereNull('enrollment_status'); }).select('dept_id').count('* as count').groupBy('dept_id'),
       db('global_faculty').select('dept_id').count('* as count').groupBy('dept_id'),
       db('global_sessions').where({ status: 'active' }).select('dept_id').count('* as count').groupBy('dept_id'),
       db('global_student_feedback').where('is_genuine', true).select('dept_id').avg('rating as avg_rating').groupBy('dept_id')
