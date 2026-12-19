@@ -193,6 +193,11 @@ const studentLogin = async (req, res) => {
       await logSecurityAlert(req, 'SECURITY', 'FAILED_LOGIN', `Student login failed: USN ${usn} not found in department ${dept_id}`, 'FAILED');
       return res.status(404).json({ message: "Student USN not found in department" });
     }
+
+    if (String(students[0].enrollment_status || 'active').toLowerCase() === 'graduated') {
+      await logSecurityAlert(req, dept_id, 'GRADUATED_STUDENT_LOGIN', `Graduated student ${usn} attempted feedback login`, 'WARNING');
+      return res.status(403).json({ message: "Your enrollment is marked as Graduated. Feedback access is closed for alumni." });
+    }
     
     const depts = await db('department').where({ dept_id }).select('is_active').limit(1);
     if (depts.length > 0 && depts[0].is_active === 0) {

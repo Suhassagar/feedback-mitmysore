@@ -266,10 +266,37 @@ async function ensurePerformanceIndexes() {
 
     const studentsExists = await db.schema.hasTable('global_students');
     if (studentsExists) {
+      const hasEnrollmentStatus = await db.schema.hasColumn('global_students', 'enrollment_status');
+      if (!hasEnrollmentStatus) {
+        await db.schema.table('global_students', t => {
+          t.string('enrollment_status', 20).notNullable().defaultTo('active');
+          t.datetime('graduated_at').nullable();
+        });
+        console.log('✅ Added enrollment_status and graduated_at columns to global_students');
+      }
+
       // Rapid turnout, attendance, and section filtering indexes
       await safeAddIndex('global_students', 'idx_students_dept_sem_sec', 'dept_id, sem, section');
       await safeAddIndex('global_students', 'idx_students_session_feedback', 'session_id, feedback_given');
       await safeAddIndex('global_students', 'idx_students_dept_feedback', 'dept_id, feedback_given');
+      await safeAddIndex('global_students', 'idx_students_dept_status_sem', 'dept_id, enrollment_status, sem');
+    }
+
+    const promotionsExists = await db.schema.hasTable('global_student_promotions');
+    if (!promotionsExists) {
+      await db.schema.createTable('global_student_promotions', table => {
+        table.increments('promotion_id').primary();
+        table.string('dept_id', 50).notNullable();
+        table.string('mode', 30).notNullable();
+        table.string('summary_label', 255).notNullable();
+        table.integer('student_count').notNullable().defaultTo(0);
+        table.string('promoted_by', 100).nullable();
+        table.text('snapshot_payload', 'longtext').notNullable();
+        table.datetime('reverted_at').nullable();
+        table.timestamp('created_at').defaultTo(db.fn.now());
+        table.index(['dept_id', 'created_at'], 'idx_promotions_dept_created');
+      });
+      console.log('✅ Created missing global_student_promotions table in database');
     }
 
     const sessionsExists = await db.schema.hasTable('global_sessions');
