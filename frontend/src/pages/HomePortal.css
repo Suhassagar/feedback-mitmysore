@@ -473,3 +473,156 @@
     max-width: 480px;
   }
 }
+
+/* =========================================================
+   SIMPLE NEW FACULTY REGISTRATION MODAL
+   ========================================================= */
+.faculty-reg-overlay {
+  background: rgba(15, 23, 42, 0.45);
+  z-index: 1500;
+}
+
+.faculty-reg-modal {
+  max-width: 420px;
+  width: 100%;
+  padding: 24px !important;
+  border-radius: 14px !important;
+  background: #ffffff;
+  border: 1px solid var(--border-color, #E2E8F0);
+  box-shadow: 0 18px 38px rgba(15, 23, 42, 0.16);
+}
+
+.faculty-reg-header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 18px;
+}
+
+.faculty-reg-title {
+  margin: 0;
+  font-size: 18px;
+  font-weight: 700;
+  color: var(--text-primary, #0F172A);
+}
+
+.faculty-reg-subtitle {
+  margin: 4px 0 0 0;
+  font-size: 13px;
+  color: var(--text-secondary, #64748B);
+}
+
+.faculty-reg-close {
+  background: transparent;
+  border: none;
+  color: var(--text-secondary, #64748B);
+  padding: 4px;
+  border-radius: 6px;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.faculty-reg-close:hover:not(:disabled) {
+  background: #F1F5F9;
+  color: #0F172A;
+}
+
+.faculty-reg-form {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.faculty-reg-field {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.faculty-reg-label {
+  font-size: 13px;
+  font-weight: 600;
+  color: #334155;
+}
+
+.faculty-reg-input {
+  width: 100%;
+  height: 40px;
+  padding: 0 12px;
+  border-radius: 8px;
+  border: 1px solid #CBD5E1;
+  background: #FFFFFF;
+  color: #0F172A;
+  font-size: 14px;
+  outline: none;
+  box-sizing: border-box;
+  transition: border-color 0.15s ease;
+}
+
+.faculty-reg-input:focus {
+  border-color: var(--primary, #2563EB);
+}
+
+.faculty-reg-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 10px;
+  margin-top: 6px;
+}
+
+.faculty-reg-btn-cancel {
+  height: 40px;
+  padding: 0 16px;
+  border-radius: 8px;
+  border: 1px solid #CBD5E1;
+  background: #FFFFFF;
+  color: #334155;
+  font-size: 14px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.faculty-reg-btn-cancel:hover:not(:disabled) {
+  background: #F8FAFC;
+}
+
+.faculty-reg-btn-submit {
+  height: 40px;
+  padding: 0 20px;
+  border-radius: 8px;
+  border: none;
+  background: var(--primary, #2563EB);
+  color: #FFFFFF;
+  font-size: 14px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.faculty-reg-btn-submit:hover:not(:disabled) {
+  background: #1D4ED8;
+}
+
+.faculty-reg-btn-submit:disabled,
+.faculty-reg-btn-cancel:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+
+@media (max-width: 600px) {
+  .faculty-reg-modal {
+    padding: 20px !important;
+  }
+  .faculty-reg-input {
+    font-size: 16px;
+  }
+  .faculty-reg-actions {
+    flex-direction: column-reverse;
+  }
+  .faculty-reg-btn-cancel,
+  .faculty-reg-btn-submit {
+    width: 100%;
+  }
+}

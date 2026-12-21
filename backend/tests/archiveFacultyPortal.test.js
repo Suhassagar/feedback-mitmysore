@@ -22,6 +22,7 @@ let dbCalls = 0;
 const createQueryBuilder = (tableName) => {
   const builder = {
     where: vi.fn(() => builder),
+    whereRaw: vi.fn(() => builder),
     andWhere: vi.fn(() => builder),
     orWhere: vi.fn(() => builder),
     select: vi.fn(() => builder),
@@ -129,20 +130,25 @@ describe('Faculty Portal Archival Feature Flag Suite', () => {
     });
   });
 
-  it('3. registerFaculty returns 403 PORTAL_ARCHIVED when disabled and runs validation when enabled', async () => {
-    const req = { body: { full_name: 'Dr. Test', email: 'test@mitmysore.in', dept_id: 'CSE' } };
-    const resDisabled = createMockRes();
+  it('3. registerFaculty remains live (runs validation/db) even when ENABLE_FACULTY_PORTAL is disabled', async () => {
+    const resMissingFields = createMockRes();
+    await facultyController.registerFaculty({ body: {} }, resMissingFields);
+    expect(resMissingFields.statusCode).toBe(200);
+    expect(resMissingFields.body).toEqual({ success: false, message: 'All fields required' });
 
-    await facultyController.registerFaculty(req, resDisabled);
-    expect(resDisabled.statusCode).toBe(403);
-    expect(resDisabled.body.code).toBe('PORTAL_ARCHIVED');
-    expect(dbCalls).toBe(0);
-
-    process.env.ENABLE_FACULTY_PORTAL = 'true';
-    const resEnabledInvalid = createMockRes();
-    await facultyController.registerFaculty({ body: {} }, resEnabledInvalid);
-    expect(resEnabledInvalid.statusCode).toBe(200);
-    expect(resEnabledInvalid.body).toEqual({ success: false, message: 'All fields required' });
+    const reqValidShape = {
+      body: {
+        faculty_id: 'FAC999',
+        name: 'Dr. Test',
+        email: 'test@mitmysore.in',
+        dept_id: 'CSE'
+      }
+    };
+    const resValidShape = createMockRes();
+    await facultyController.registerFaculty(reqValidShape, resValidShape);
+    expect(resValidShape.statusCode).toBe(200);
+    expect(resValidShape.body.success).toBe(true);
+    expect(dbCalls).toBeGreaterThan(0);
   });
 
   it('4. checkSession invalidates stale faculty sessions while keeping admin and department active', async () => {

@@ -52,14 +52,6 @@ const addFaculty = async (req, res) => {
 // Faculty Registration (Public)
 //=========================================================
 const registerFaculty = async (req, res) => {
-  if (process.env.ENABLE_FACULTY_PORTAL !== 'true') {
-    return res.status(403).json({
-      success: false,
-      code: 'PORTAL_ARCHIVED',
-      message: "Faculty self-registration is currently disabled by institutional policy."
-    });
-  }
-
   let { faculty_id, name, email, dept_id } = req.body;
 
   if (!faculty_id || !name || !email || !dept_id)
