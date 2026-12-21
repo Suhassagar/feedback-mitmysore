@@ -84,14 +84,10 @@ function getFacultyInitials(name) {
 
 // Clean Faculty Avatar Component with Fail-Safe Initials Fallback
 function FacultyAvatar({ photoUrl, name, size = 56, className = "" }) {
-  const [imgError, setImgError] = useState(false);
+  const [failedUrl, setFailedUrl] = useState(null);
   const initials = getFacultyInitials(name);
 
-  // Reset error state if current faculty/photoUrl changes during wizard step navigation
-  useEffect(() => {
-    setImgError(false);
-  }, [photoUrl]);
-
+  const imgError = Boolean(photoUrl && failedUrl === photoUrl);
   const hasValidPhoto = Boolean(photoUrl && typeof photoUrl === 'string' && photoUrl.trim() !== '' && !imgError);
 
   return (
@@ -105,7 +101,7 @@ function FacultyAvatar({ photoUrl, name, size = 56, className = "" }) {
           src={photoUrl}
           alt={name || "Faculty Member"}
           className="eval-faculty-avatar-img"
-          onError={() => setImgError(true)}
+          onError={() => setFailedUrl(photoUrl)}
           loading="lazy"
         />
       ) : (
@@ -369,13 +365,17 @@ export default function FeedbackForm() {
     };
     
     fetchData();
-    
+  }, [session_id, draftKey, location.state?.usn, navigate]);
+
+  useEffect(() => {
+    if (!session_id) return undefined;
+
     let startTime = sessionStorage.getItem('feedback_start_time_local');
     if (!startTime) {
       startTime = Date.now();
       sessionStorage.setItem('feedback_start_time_local', startTime);
     }
-    
+
     const timerInterval = setInterval(() => {
       const cachedMin = sessionStorage.getItem('feedback_min_time_sec');
       const activeMin = cachedMin !== null ? parseInt(cachedMin, 10) : minTimeSec;
@@ -391,7 +391,7 @@ export default function FeedbackForm() {
     }, 1000);
 
     return () => clearInterval(timerInterval);
-  }, [session_id, navigate, minTimeSec]);
+  }, [session_id, minTimeSec]);
 
   const handleRatingChange = (facultyIndex, questionId, rating) => {
     setFeedbackData((prev) => ({
