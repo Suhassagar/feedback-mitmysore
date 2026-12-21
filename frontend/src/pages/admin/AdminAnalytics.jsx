@@ -1,5 +1,6 @@
 import { useState, useEffect } from "react";
 import apiClient from "../../services/apiClient";
+import { fetchWithCache, getCachedData } from "../../services/queryCache";
 import { useNavigate } from "react-router-dom";
 import { BarChart3, Star, Award, TrendingUp, Users, GraduationCap, Calendar, FileText, ArrowRight, Loader2, LayoutDashboard } from "lucide-react";
 import PageTransition from "../../components/PageTransition";
@@ -19,17 +20,23 @@ export default function AdminAnalytics() {
   useEffect(() => {
     let isMounted = true;
     const fetchAnalytics = async () => {
+      const hasCached = Boolean(getCachedData("admin:global-metrics") && getCachedData("admin:department-summaries"));
       try {
-        setLoading(true);
-        const [metRes, sumRes] = await Promise.all([
-          apiClient.get("/admin/global-metrics", { withCredentials: true }),
-          apiClient.get("/admin/department-summaries", { withCredentials: true })
+        if (!hasCached) setLoading(true);
+        const [metData, sumData] = await Promise.all([
+          fetchWithCache("admin:global-metrics", async () => {
+            const res = await apiClient.get("/admin/global-metrics", { withCredentials: true });
+            return res.data;
+          }),
+          fetchWithCache("admin:department-summaries", async () => {
+            const res = await apiClient.get("/admin/department-summaries", { withCredentials: true });
+            return res.data;
+          })
         ]);
 
         if (isMounted) {
-          setMetrics(metRes.data || {});
-          // Sort summaries by avg_rating descending
-          const sorted = (sumRes.data || []).sort(
+          setMetrics(metData || {});
+          const sorted = [...(sumData || [])].sort(
             (a, b) => parseFloat(b.avg_rating || 0) - parseFloat(a.avg_rating || 0)
           );
           setSummaries(sorted);

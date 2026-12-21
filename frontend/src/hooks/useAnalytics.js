@@ -1,35 +1,61 @@
 import { useState, useEffect, useCallback } from "react";
 import apiClient from "../services/apiClient";
 import { toast } from "react-hot-toast";
+import { fetchWithCache, getCachedData, invalidateCache } from "../services/queryCache";
 
-export function useAnalytics(dept_id) {
-  const [analytics, setAnalytics] = useState({
-    avgRating: "0.00",
-    totalSubmitted: 0,
-    totalStudents: 0,
-    trendData: []
-  });
-  const [loading, setLoading] = useState(true);
+const EMPTY_ANALYTICS = {
+  avgRating: "0.00",
+  totalSubmitted: 0,
+  totalStudents: 0,
+  trendData: []
+};
 
-  const loadAnalytics = useCallback(async () => {
-    if (!dept_id) return;
-    setLoading(true);
+export function useAnalytics(dept_id, { enabled = true } = {}) {
+  const cacheKey = dept_id ? `analytics:${String(dept_id).toUpperCase()}` : null;
+  const cachedInitial = enabled && cacheKey ? getCachedData(cacheKey) : null;
+
+  const [analytics, setAnalytics] = useState(cachedInitial || EMPTY_ANALYTICS);
+  const [loading, setLoading] = useState(Boolean(enabled && !cachedInitial));
+
+  const loadAnalytics = useCallback(async ({ force = false, silent = false } = {}) => {
+    if (!dept_id || !cacheKey) return;
+    if (!silent) {
+      setLoading(!getCachedData(cacheKey) || force);
+    }
     try {
-      const res = await apiClient.get(`/analytics/department/${dept_id}`, { withCredentials: true });
-      setAnalytics(res.data);
+      const data = await fetchWithCache(
+        cacheKey,
+        async () => {
+          const res = await apiClient.get(`/analytics/department/${dept_id}`, { withCredentials: true });
+          return res.data;
+        },
+        { force }
+      );
+      setAnalytics(data || EMPTY_ANALYTICS);
     } catch (err) {
       console.error("Error loading analytics:", err);
       toast.error("Failed to load department analytics");
     } finally {
-      setLoading(false);
+      if (!silent) {
+        setLoading(false);
+      }
     }
-  }, [dept_id]);
+  }, [dept_id, cacheKey]);
 
   useEffect(() => {
+    if (!enabled) return undefined;
     loadAnalytics();
-    window.addEventListener("NEW_FEEDBACK_RECEIVED", loadAnalytics);
-    return () => window.removeEventListener("NEW_FEEDBACK_RECEIVED", loadAnalytics);
-  }, [loadAnalytics]);
+    const handleFeedback = () => loadAnalytics({ force: true, silent: true });
+    window.addEventListener("NEW_FEEDBACK_RECEIVED", handleFeedback);
+    return () => window.removeEventListener("NEW_FEEDBACK_RECEIVED", handleFeedback);
+  }, [enabled, loadAnalytics]);
+
+  useEffect(() => {
+    if (enabled || !cacheKey) return undefined;
+    const handleFeedback = () => invalidateCache(cacheKey);
+    window.addEventListener("NEW_FEEDBACK_RECEIVED", handleFeedback);
+    return () => window.removeEventListener("NEW_FEEDBACK_RECEIVED", handleFeedback);
+  }, [enabled, cacheKey]);
 
   return { analytics, loadAnalytics, loading };
 }

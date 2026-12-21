@@ -1,5 +1,6 @@
 import { useState, useEffect } from "react";
 import apiClient from "../../services/apiClient";
+import { fetchWithCache } from "../../services/queryCache";
 import { useNavigate } from "react-router-dom";
 import { Building, Users, GraduationCap, Calendar, Star, Activity, CheckCircle, AlertTriangle } from "lucide-react";
 import { AreaChart, Area, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer, PieChart, Pie, Cell } from "recharts";
@@ -34,31 +35,40 @@ export default function AdminMainDashboard() {
     const loadData = async () => {
       try {
         const [resMetrics, resFaculties, resDepts, resHealth] = await Promise.allSettled([
-          apiClient.get("/admin/global-metrics", { withCredentials: true }),
-          apiClient.get("/admin/global-faculties", { withCredentials: true }),
-          apiClient.get("/admin/department-summaries", { withCredentials: true })
-            .catch(() => apiClient.get("/departments", { withCredentials: true })),
-          apiClient.get("/api/status").catch(() => apiClient.get("/health").catch(() => null))
+          fetchWithCache("admin:global-metrics", async () => {
+            const res = await apiClient.get("/admin/global-metrics", { withCredentials: true });
+            return res.data;
+          }),
+          fetchWithCache("admin:global-faculties:all", async () => {
+            const res = await apiClient.get("/admin/global-faculties", { withCredentials: true });
+            return res.data;
+          }),
+          fetchWithCache("admin:department-summaries", async () => {
+            const res = await apiClient.get("/admin/department-summaries", { withCredentials: true })
+              .catch(() => apiClient.get("/departments", { withCredentials: true }));
+            return res.data;
+          }),
+          apiClient.get("/api/status").then((res) => res.data).catch(() => apiClient.get("/health").then((r) => r.data).catch(() => null))
         ]);
 
-        if (isMounted && resMetrics.status === "fulfilled" && resMetrics.value?.data) {
-          setMetrics(resMetrics.value.data);
+        if (isMounted && resMetrics.status === "fulfilled" && resMetrics.value) {
+          setMetrics(resMetrics.value);
         }
 
-        if (isMounted && resFaculties.status === "fulfilled" && resFaculties.value?.data) {
-          const sortedFaculties = (resFaculties.value.data || [])
+        if (isMounted && resFaculties.status === "fulfilled" && resFaculties.value) {
+          const sortedFaculties = (resFaculties.value || [])
             .sort((a, b) => parseFloat(b.avg_rating || 0) - parseFloat(a.avg_rating || 0))
             .slice(0, 5);
           setTopFaculties(sortedFaculties);
         }
 
-        if (isMounted && resDepts.status === "fulfilled" && resDepts.value?.data) {
-          setDepartments(resDepts.value.data || []);
+        if (isMounted && resDepts.status === "fulfilled" && resDepts.value) {
+          setDepartments(resDepts.value || []);
         }
 
         if (isMounted) {
-          if (resHealth.status === "fulfilled" && resHealth.value?.data?.status === "ok") {
-            const mins = Math.floor((resHealth.value.data.uptime || 0) / 60);
+          if (resHealth.status === "fulfilled" && resHealth.value?.status === "ok") {
+            const mins = Math.floor((resHealth.value.uptime || 0) / 60);
             setSystemHealth({
               server: "Online",
               db: "Online",

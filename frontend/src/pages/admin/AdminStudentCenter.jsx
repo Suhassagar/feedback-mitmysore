@@ -1,8 +1,13 @@
 import { useState, useEffect } from "react";
 import apiClient from "../../services/apiClient";
+import { fetchWithCache, getCachedData } from "../../services/queryCache";
+import { useDebounce } from "../../hooks/useDebounce";
+import PaginationControls from "../../components/ui/PaginationControls";
 import { useNavigate } from "react-router-dom";
-import { GraduationCap, Search, Building, Calendar, Loader2, Filter, ChevronLeft, ChevronRight } from "lucide-react";
+import { GraduationCap, Search, Building, Calendar, Loader2, Filter } from "lucide-react";
 import PageTransition from "../../components/PageTransition";
+
+const PAGE_SIZE = 15;
 
 export default function AdminStudentCenter() {
   const [students, setStudents] = useState([]);
@@ -15,16 +20,20 @@ export default function AdminStudentCenter() {
   const [page, setPage] = useState(1);
   const [totalPages, setTotalPages] = useState(1);
   const [totalCount, setTotalCount] = useState(0);
+  const debouncedSearchTerm = useDebounce(searchTerm, 350);
   const navigate = useNavigate();
 
-  const limit = 20;
+  const limit = PAGE_SIZE;
 
   useEffect(() => {
     let isMounted = true;
     const fetchDepartments = async () => {
       try {
-        const res = await apiClient.get("/departments", { withCredentials: true });
-        if (isMounted) setDepartments(res.data || []);
+        const data = await fetchWithCache("admin:departments-list", async () => {
+          const res = await apiClient.get("/departments", { withCredentials: true });
+          return res.data || [];
+        });
+        if (isMounted) setDepartments(data);
       } catch (err) {
         console.error("Error fetching departments:", err);
       }
@@ -36,26 +45,31 @@ export default function AdminStudentCenter() {
   useEffect(() => {
     let isMounted = true;
     const fetchStudents = async () => {
-      try {
-        setLoading(true);
-        const params = new URLSearchParams();
-        params.append("page", page);
-        params.append("limit", limit);
-        if (deptFilter !== "ALL") params.append("dept_id", deptFilter);
-        if (semFilter !== "ALL") params.append("sem", semFilter);
-        if (enrollmentFilter !== "ALL") params.append("enrollment_status", enrollmentFilter);
-        if (searchTerm.trim()) params.append("search", searchTerm.trim());
+      const params = new URLSearchParams();
+      params.append("page", page);
+      params.append("limit", limit);
+      if (deptFilter !== "ALL") params.append("dept_id", deptFilter);
+      if (semFilter !== "ALL") params.append("sem", semFilter);
+      if (enrollmentFilter !== "ALL") params.append("enrollment_status", enrollmentFilter);
+      if (debouncedSearchTerm.trim()) params.append("search", debouncedSearchTerm.trim());
 
-        const res = await apiClient.get(`/admin/global-students?${params.toString()}`, { withCredentials: true });
+      const queryStr = params.toString();
+      const cacheKey = `admin:students:${queryStr}`;
+      try {
+        if (!getCachedData(cacheKey)) setLoading(true);
+        const payload = await fetchWithCache(cacheKey, async () => {
+          const res = await apiClient.get(`/admin/global-students?${queryStr}`, { withCredentials: true });
+          return res.data;
+        });
         if (isMounted) {
-          if (res.data?.data) {
-            setStudents(res.data.data);
-            setTotalPages(res.data.pagination?.totalPages || 1);
-            setTotalCount(res.data.pagination?.total || 0);
-          } else if (Array.isArray(res.data)) {
-            setStudents(res.data);
+          if (payload?.data) {
+            setStudents(payload.data);
+            setTotalPages(payload.pagination?.totalPages || 1);
+            setTotalCount(payload.pagination?.total || 0);
+          } else if (Array.isArray(payload)) {
+            setStudents(payload);
             setTotalPages(1);
-            setTotalCount(res.data.length);
+            setTotalCount(payload.length);
           }
         }
       } catch (err) {
@@ -67,9 +81,13 @@ export default function AdminStudentCenter() {
 
     fetchStudents();
     return () => { isMounted = false; };
-  }, [page, deptFilter, semFilter, enrollmentFilter, searchTerm]);
+  }, [page, limit, deptFilter, semFilter, enrollmentFilter, debouncedSearchTerm]);
 
-  // Reset page to 1 when filters change
+  // Reset page to 1 when filters or debounced search change
+  useEffect(() => {
+    setPage(1);
+  }, [debouncedSearchTerm]);
+
   const handleFilterChange = (setter, value) => {
     setter(value);
     setPage(1);
@@ -292,53 +310,15 @@ export default function AdminStudentCenter() {
               </div>
 
               {/* PAGINATION BAR */}
-              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", padding: "14px 18px", borderTop: "1px solid #E2E8F0", background: "#FAFAFA" }}>
-                <span style={{ fontSize: "13px", color: "#64748B" }}>
-                  Showing page <strong>{page}</strong> of <strong>{totalPages}</strong> ({totalCount} total students)
-                </span>
-                <div style={{ display: "flex", gap: "8px" }}>
-                  <button
-                    onClick={() => setPage((p) => Math.max(1, p - 1))}
-                    disabled={page <= 1}
-                    className="btn hoverable"
-                    style={{
-                      display: "flex",
-                      alignItems: "center",
-                      gap: "4px",
-                      padding: "6px 12px",
-                      fontSize: "13px",
-                      borderRadius: "8px",
-                      border: "1px solid #CBD5E1",
-                      background: "#ffffff",
-                      color: "#1E293B",
-                      cursor: page <= 1 ? "not-allowed" : "pointer",
-                      opacity: page <= 1 ? 0.5 : 1
-                    }}
-                  >
-                    <ChevronLeft size={16} /> Previous
-                  </button>
-                  <button
-                    onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
-                    disabled={page >= totalPages}
-                    className="btn hoverable"
-                    style={{
-                      display: "flex",
-                      alignItems: "center",
-                      gap: "4px",
-                      padding: "6px 12px",
-                      fontSize: "13px",
-                      borderRadius: "8px",
-                      border: "1px solid #CBD5E1",
-                      background: "#ffffff",
-                      color: "#1E293B",
-                      cursor: page >= totalPages ? "not-allowed" : "pointer",
-                      opacity: page >= totalPages ? 0.5 : 1
-                    }}
-                  >
-                    Next <ChevronRight size={16} />
-                  </button>
-                </div>
-              </div>
+              <PaginationControls
+                page={page}
+                totalPages={totalPages}
+                totalItems={totalCount}
+                pageSize={limit}
+                itemLabel="students"
+                loading={loading}
+                onPageChange={setPage}
+              />
             </>
           )}
         </div>

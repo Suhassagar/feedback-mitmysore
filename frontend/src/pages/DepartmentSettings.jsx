@@ -4,12 +4,11 @@ import { useParams, useOutletContext } from "react-router-dom";
 import { toast } from "react-hot-toast";
 import PageTransition from "../components/PageTransition";
 import { Settings, AlertTriangle, Lock, Eye, EyeOff, Key } from "lucide-react";
-import { useAnalytics } from "../hooks/useAnalytics";
+import { invalidateCache } from "../services/queryCache";
 import { useDepartmentName } from "../hooks/useDepartmentName";
 
 function DepartmentSettings() {
   const { dept_id } = useParams();
-  const { loadAnalytics } = useAnalytics(dept_id);
   const deptName = useDepartmentName(dept_id);
   
   const [modalAction, setModalAction] = useState(null); // 'feedback' or 'faculty'
@@ -30,7 +29,10 @@ function DepartmentSettings() {
       toast.success("All feedback data has been wiped successfully.");
       setModalAction(null);
       setConfirmText("");
-      if (loadAnalytics) loadAnalytics();
+      const cleanDept = String(dept_id || "").toUpperCase();
+      invalidateCache(`analytics:${cleanDept}`);
+      invalidateCache(`sessions:${cleanDept}`);
+      invalidateCache("admin:");
     } catch (err) {
       console.error(err);
       toast.error("Failed to reset feedback data.");
@@ -46,7 +48,10 @@ function DepartmentSettings() {
       toast.success("Faculty roster has been wiped successfully.");
       setModalAction(null);
       setConfirmText("");
-      if (loadAnalytics) loadAnalytics();
+      const cleanDept = String(dept_id || "").toUpperCase();
+      invalidateCache(`analytics:${cleanDept}`);
+      invalidateCache(`faculties:${cleanDept}`);
+      invalidateCache("admin:");
     } catch (err) {
       console.error(err);
       toast.error("Failed to wipe faculty roster.");

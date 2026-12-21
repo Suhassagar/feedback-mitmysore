@@ -1,5 +1,6 @@
 import { useState, useEffect, useRef } from "react";
 import apiClient from "../../services/apiClient";
+import { fetchWithCache, getCachedData, invalidateCache } from "../../services/queryCache";
 import {
   Users, BookOpen, Calendar, Star, Activity, LayoutGrid, Trash2,
   AlertTriangle, X, Eye, EyeOff, Camera, Upload, Sparkles, RefreshCw,
@@ -56,10 +57,22 @@ export default function AdminDepartments() {
     loadDepartments();
   }, []);
 
-  const loadDepartments = async () => {
+  const loadDepartments = async (force = false) => {
     try {
-      const res = await apiClient.get("/admin/department-summaries", { withCredentials: true });
-      setDepartments(res.data);
+      if (force) {
+        invalidateCache("admin:");
+      } else if (!getCachedData("admin:department-summaries")) {
+        setIsLoading(true);
+      }
+      const data = await fetchWithCache(
+        "admin:department-summaries",
+        async () => {
+          const res = await apiClient.get("/admin/department-summaries", { withCredentials: true });
+          return res.data;
+        },
+        { force }
+      );
+      setDepartments(data || []);
     } catch (err) {
       console.error("Error loading departments:", err);
     } finally {
@@ -92,7 +105,7 @@ export default function AdminDepartments() {
       }, { withCredentials: true });
       toast.success(`Selected data purged for ${deptToDelete.dept_id}.`, { icon: '🧹' });
       setShowDeleteModal(false);
-      loadDepartments();
+      loadDepartments(true);
     } catch (err) {
       console.error("Failed to purge data:", err);
       toast.error("Failed to purge data. Check server logs.");
@@ -107,7 +120,7 @@ export default function AdminDepartments() {
     try {
       await apiClient.patch(`/admin/department/${dept.dept_id}/status`, { is_active: newStatus }, { withCredentials: true });
       toast.success(`${dept.dept_id} is now ${newStatus === 1 ? 'Active' : 'Inactive'}.`);
-      loadDepartments();
+      loadDepartments(true);
     } catch (err) {
       toast.error("Failed to update status.");
     }
@@ -158,7 +171,7 @@ export default function AdminDepartments() {
         setCroppedLogoData(null);
         setRawLogoFile(null);
         invalidateDepartmentCache();
-        loadDepartments();
+        loadDepartments(true);
       } else {
         setAddError(data.message || "Failed to add department");
       }
@@ -202,7 +215,7 @@ export default function AdminDepartments() {
       if (res.data.success) {
         toast.success(`Logo updated for ${deptForLogoUpdate.dept_id}!`, { id: toastId });
         invalidateDepartmentCache();
-        loadDepartments();
+        loadDepartments(true);
       } else {
         toast.error(res.data.message || "Failed to update logo", { id: toastId });
       }

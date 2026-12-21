@@ -1,10 +1,15 @@
-import { useState, useEffect } from "react";
+import { useState, useEffect, useCallback } from "react";
 import apiClient, { API_BASE_URL } from "../../services/apiClient";
+import { fetchWithCache, getCachedData, invalidateCache } from "../../services/queryCache";
+import { useDebounce } from "../../hooks/useDebounce";
+import PaginationControls from "../../components/ui/PaginationControls";
 import { useNavigate } from "react-router-dom";
 import { Calendar, Search, Building, CheckCircle2, Clock, ArrowRight, Loader2, Filter, LayoutDashboard, Download } from "lucide-react";
 import { io } from "socket.io-client";
 import PageTransition from "../../components/PageTransition";
 import SessionExportModal from "../../components/SessionExportModal";
+
+const PAGE_SIZE = 15;
 
 export default function AdminSessionCenter() {
   const [sessions, setSessions] = useState([]);
@@ -13,59 +18,98 @@ export default function AdminSessionCenter() {
   const [statusFilter, setStatusFilter] = useState("ALL");
   const [deptFilter, setDeptFilter] = useState("ALL");
   const [searchTerm, setSearchTerm] = useState("");
+  const debouncedSearchTerm = useDebounce(searchTerm, 350);
+  const [page, setPage] = useState(1);
+  const [totalPages, setTotalPages] = useState(1);
+  const [totalCount, setTotalCount] = useState(0);
+  const [summaryCounts, setSummaryCounts] = useState({ activeCount: 0, closedCount: 0 });
   const [exportSessionId, setExportSessionId] = useState(null);
   const navigate = useNavigate();
 
   useEffect(() => {
     let isMounted = true;
-    const fetchData = async () => {
+    const loadDepts = async () => {
       try {
-        setLoading(true);
-        const [sessRes, deptRes] = await Promise.all([
-          apiClient.get("/admin/global-sessions", { withCredentials: true }),
-          apiClient.get("/departments", { withCredentials: true })
-        ]);
-        if (isMounted) {
-          setSessions(sessRes.data || []);
-          setDepartments(deptRes.data || []);
-        }
+        const data = await fetchWithCache("admin:departments-list", async () => {
+          const res = await apiClient.get("/departments", { withCredentials: true });
+          return res.data || [];
+        });
+        if (isMounted) setDepartments(data);
       } catch (err) {
-        console.error("Error fetching sessions center:", err);
-      } finally {
-        if (isMounted) setLoading(false);
+        console.error("Error loading departments:", err);
       }
     };
-
-    fetchData();
+    loadDepts();
     return () => { isMounted = false; };
   }, []);
 
-  // Real-Time WebSocket Listener to refresh sessions upon student submission
+  useEffect(() => {
+    setPage(1);
+  }, [statusFilter, deptFilter, debouncedSearchTerm]);
+
+  const fetchSessions = useCallback(async (force = false) => {
+    const params = new URLSearchParams();
+    params.append("page", page);
+    params.append("limit", PAGE_SIZE);
+    if (statusFilter === "active") params.append("status", "active");
+    else if (statusFilter === "closed") params.append("status", "inactive");
+    if (deptFilter !== "ALL") params.append("dept_id", deptFilter);
+    if (debouncedSearchTerm.trim()) params.append("search", debouncedSearchTerm.trim());
+
+    const queryStr = params.toString();
+    const cacheKey = `admin:sessions:${queryStr}`;
+    try {
+      if (force || !getCachedData(cacheKey)) setLoading(true);
+      const payload = await fetchWithCache(
+        cacheKey,
+        async () => {
+          const res = await apiClient.get(`/admin/global-sessions?${queryStr}`, { withCredentials: true });
+          return res.data;
+        },
+        { force }
+      );
+      if (payload?.data) {
+        setSessions(payload.data);
+        setTotalPages(payload.pagination?.totalPages || 1);
+        setTotalCount(payload.pagination?.total || 0);
+        if (payload.summary) setSummaryCounts(payload.summary);
+      } else {
+        const list = Array.isArray(payload) ? payload : [];
+        setSessions(list);
+        setTotalPages(1);
+        setTotalCount(list.length);
+        setSummaryCounts({
+          activeCount: list.filter((s) => s.status === "active").length,
+          closedCount: list.filter((s) => s.status !== "active").length
+        });
+      }
+    } catch (err) {
+      console.error("Error fetching sessions center:", err);
+    } finally {
+      setLoading(false);
+    }
+  }, [page, statusFilter, deptFilter, debouncedSearchTerm]);
+
+  useEffect(() => {
+    fetchSessions();
+  }, [fetchSessions]);
+
+  // Real-Time WebSocket Listener: invalidate session cache and refresh visible page cleanly
   useEffect(() => {
     const socket = io(API_BASE_URL, { withCredentials: true });
     socket.on("NEW_FEEDBACK_RECEIVED", () => {
-      apiClient.get("/admin/global-sessions", { withCredentials: true })
-        .then((res) => setSessions(res.data || []))
-        .catch((err) => console.error("Error refreshing admin sessions center:", err));
+      invalidateCache("admin:sessions:");
+      fetchSessions(true);
     });
 
     return () => {
       socket.disconnect();
     };
-  }, []);
+  }, [fetchSessions]);
 
-  const activeCount = sessions.filter((s) => s.status === "active").length;
-  const closedCount = sessions.filter((s) => s.status !== "active").length;
-
-  const filteredSessions = sessions.filter((s) => {
-    const matchesStatus = statusFilter === "ALL" || s.status === statusFilter;
-    const matchesDept = deptFilter === "ALL" || s.dept_id === deptFilter;
-    const matchesSearch =
-      String(s.session_id).includes(searchTerm) ||
-      (s.dept_name && s.dept_name.toLowerCase().includes(searchTerm.toLowerCase())) ||
-      (s.dept_id && s.dept_id.toLowerCase().includes(searchTerm.toLowerCase()));
-    return matchesStatus && matchesDept && matchesSearch;
-  });
+  const activeCount = summaryCounts.activeCount;
+  const closedCount = summaryCounts.closedCount;
+  const filteredSessions = sessions;
 
   return (
     <PageTransition>
@@ -124,8 +168,8 @@ export default function AdminSessionCenter() {
         {/* METRICS SUMMARY */}
         <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(200px, 1fr))", gap: "16px" }}>
           <div className="card" style={{ padding: "18px" }}>
-            <p style={{ margin: 0, color: "var(--text-muted)", fontSize: "13px", fontWeight: "500" }}>Total Recorded Sessions</p>
-            <h2 style={{ margin: "6px 0 0 0", color: "var(--navy)", fontSize: "24px" }}>{sessions.length}</h2>
+            <p style={{ margin: 0, color: "var(--text-muted)", fontSize: "13px", fontWeight: "500" }}>Matching Sessions</p>
+            <h2 style={{ margin: "6px 0 0 0", color: "var(--navy)", fontSize: "24px" }}>{totalCount}</h2>
           </div>
           <div className="card" style={{ padding: "18px" }}>
             <div style={{ display: "flex", alignItems: "center", gap: "6px" }}>
@@ -365,6 +409,17 @@ export default function AdminSessionCenter() {
                 </tbody>
               </table>
             </div>
+          )}
+          {!loading && (
+            <PaginationControls
+              page={page}
+              totalPages={totalPages}
+              totalItems={totalCount}
+              pageSize={PAGE_SIZE}
+              itemLabel="sessions"
+              loading={loading}
+              onPageChange={setPage}
+            />
           )}
         </div>
 

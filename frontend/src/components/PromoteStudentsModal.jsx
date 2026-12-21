@@ -12,6 +12,7 @@ export default function PromoteStudentsModal({
   isOpen,
   dept_id,
   students = [],
+  summary = null,
   initialSem = null,
   selectedUsns = [],
   onClose,
@@ -44,13 +45,21 @@ export default function PromoteStudentsModal({
   const [allowTargetMerge, setAllowTargetMerge] = useState(false);
   const [isExecuting, setIsExecuting] = useState(false);
 
-  // Semester counts from active students prop
+  // Semester counts from lightweight server summary (or active students prop fallback)
   const semStats = useMemo(() => {
     const counts = {};
     const secsBySem = {};
     for (let i = 1; i <= 8; i++) {
       counts[i] = 0;
       secsBySem[i] = new Set();
+    }
+    if (summary && summary.semCounts) {
+      for (let i = 1; i <= 8; i++) {
+        counts[i] = Number(summary.semCounts[i] || 0);
+        const list = summary.sectionsBySem?.[i] || [];
+        list.forEach((sec) => secsBySem[i].add(sec));
+      }
+      return { counts, secsBySem };
     }
     for (const st of students) {
       const s = parseInt(st.sem, 10);
@@ -62,7 +71,7 @@ export default function PromoteStudentsModal({
       }
     }
     return { counts, secsBySem };
-  }, [students]);
+  }, [students, summary]);
 
   // Reset modal state on open
   useEffect(() => {

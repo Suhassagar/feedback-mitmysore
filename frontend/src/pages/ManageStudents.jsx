@@ -1,6 +1,9 @@
-import { useState, useEffect, useMemo } from "react";
+import { useState, useEffect, useMemo, useCallback } from "react";
 import { useParams } from "react-router-dom";
 import apiClient from "../services/apiClient";
+import { fetchWithCache, getCachedData, invalidateCache } from "../services/queryCache";
+import { useDebounce } from "../hooks/useDebounce";
+import PaginationControls from "../components/ui/PaginationControls";
 import { toast } from "react-hot-toast";
 import PageTransition from "../components/PageTransition";
 import { 
@@ -10,18 +13,29 @@ import {
 import BulkUploadModal from "../components/BulkUploadModal";
 import EditStudentModal from "../components/EditStudentModal";
 import PromoteStudentsModal from "../components/PromoteStudentsModal";
-import { useAnalytics } from "../hooks/useAnalytics";
 import { useDepartmentName } from "../hooks/useDepartmentName";
 import ConfirmModal from "../components/ui/ConfirmModal";
 import EmptyState from "../components/ui/EmptyState";
 
+const PAGE_SIZE = 15;
+
 function ManageStudents() {
   const { dept_id } = useParams();
-  const { loadAnalytics } = useAnalytics(dept_id);
   const deptName = useDepartmentName(dept_id);
+  const cleanDept = String(dept_id || "").toUpperCase();
 
   const [students, setStudents] = useState([]);
   const [loading, setLoading] = useState(true);
+  const [page, setPage] = useState(1);
+  const [totalPages, setTotalPages] = useState(1);
+  const [totalCount, setTotalCount] = useState(0);
+  const [summary, setSummary] = useState({
+    semCounts: {},
+    sectionsBySem: {},
+    sections: [],
+    activeTotal: 0,
+    graduatedTotal: 0
+  });
   const [showBulkModal, setShowBulkModal] = useState(false);
   
   // Single student form states
@@ -40,8 +54,13 @@ function ManageStudents() {
 
   // Promotion, Alumni & History States
   const [graduatedStudents, setGraduatedStudents] = useState([]);
+  const [loadingAlumni, setLoadingAlumni] = useState(false);
+  const [alumniPage, setAlumniPage] = useState(1);
+  const [alumniTotalPages, setAlumniTotalPages] = useState(1);
+  const [alumniTotalCount, setAlumniTotalCount] = useState(0);
   const [showAlumniView, setShowAlumniView] = useState(false);
   const [alumniSearch, setAlumniSearch] = useState("");
+  const debouncedAlumniSearch = useDebounce(alumniSearch, 350);
   const [promoteModalConfig, setPromoteModalConfig] = useState(null);
   const [showPromotionHistory, setShowPromotionHistory] = useState(false);
   const [promotionHistory, setPromotionHistory] = useState([]);
@@ -53,37 +72,126 @@ function ManageStudents() {
   const [selectedSem, setSelectedSem] = useState(null);
   const [selectedStudents, setSelectedStudents] = useState([]);
   const [searchTerm, setSearchTerm] = useState("");
+  const debouncedSearchTerm = useDebounce(searchTerm, 350);
   const [selectedSectionFilter, setSelectedSectionFilter] = useState("all");
 
-  // Reset selection & filters when changing semester
+  const invalidateDeptStudentCaches = useCallback(() => {
+    invalidateCache(`students:${cleanDept}:`);
+    invalidateCache(`analytics:${cleanDept}`);
+    invalidateCache("admin:");
+  }, [cleanDept]);
+
+  // Reset cross-page selection, page, and filters when changing semester
   useEffect(() => {
     setSelectedStudents([]);
     setSearchTerm("");
     setSelectedSectionFilter("all");
+    setPage(1);
     setFormErrors({});
   }, [selectedSem]);
 
   useEffect(() => {
-    fetchStudents();
-  }, [dept_id]);
+    setPage(1);
+  }, [selectedSectionFilter, debouncedSearchTerm]);
 
-  const fetchStudents = async () => {
+  useEffect(() => {
+    setAlumniPage(1);
+  }, [debouncedAlumniSearch, showAlumniView]);
+
+  const fetchStudents = useCallback(async (force = false) => {
+    if (showAlumniView) return;
+    const params = new URLSearchParams();
+    params.append("enrollment_status", "active");
+    params.append("page", selectedSem ? page : 1);
+    params.append("limit", PAGE_SIZE);
+    params.append("include_summary", "true");
+    if (selectedSem) params.append("sem", selectedSem);
+    if (selectedSem && selectedSectionFilter !== "all") params.append("section", selectedSectionFilter);
+    if (selectedSem && debouncedSearchTerm.trim()) params.append("search", debouncedSearchTerm.trim());
+
+    const queryStr = params.toString();
+    const cacheKey = `students:${cleanDept}:${queryStr}`;
+
     try {
-      setLoading(true);
-      const [activeRes, graduatedRes] = await Promise.all([
-        apiClient.get(`/students/${dept_id}?enrollment_status=active`, { withCredentials: true }),
-        apiClient.get(`/students/${dept_id}?enrollment_status=graduated`, { withCredentials: true }).catch(() => ({ data: [] }))
-      ]);
-      setStudents(Array.isArray(activeRes.data) ? activeRes.data : (activeRes.data?.data || []));
-      const gradList = Array.isArray(graduatedRes.data) ? graduatedRes.data : (graduatedRes.data?.data || []);
-      setGraduatedStudents(gradList);
+      if (force || !getCachedData(cacheKey)) {
+        setLoading(true);
+      }
+      const payload = await fetchWithCache(
+        cacheKey,
+        async () => {
+          const res = await apiClient.get(`/students/${dept_id}?${queryStr}`, { withCredentials: true });
+          return res.data;
+        },
+        { force }
+      );
+
+      if (payload?.data) {
+        setStudents(payload.data);
+        setTotalPages(payload.pagination?.totalPages || 1);
+        setTotalCount(payload.pagination?.total || 0);
+        if (payload.summary) {
+          setSummary(payload.summary);
+        }
+      } else if (Array.isArray(payload)) {
+        setStudents(payload);
+        setTotalPages(1);
+        setTotalCount(payload.length);
+      }
     } catch (err) {
       console.error(err);
       toast.error("Failed to load students");
     } finally {
       setLoading(false);
     }
-  };
+  }, [dept_id, cleanDept, showAlumniView, selectedSem, page, selectedSectionFilter, debouncedSearchTerm]);
+
+  const fetchGraduatedStudents = useCallback(async (force = false) => {
+    if (!showAlumniView) return;
+    const params = new URLSearchParams();
+    params.append("enrollment_status", "graduated");
+    params.append("page", alumniPage);
+    params.append("limit", PAGE_SIZE);
+    if (debouncedAlumniSearch.trim()) params.append("search", debouncedAlumniSearch.trim());
+
+    const queryStr = params.toString();
+    const cacheKey = `students:${cleanDept}:${queryStr}`;
+
+    try {
+      if (force || !getCachedData(cacheKey)) {
+        setLoadingAlumni(true);
+      }
+      const payload = await fetchWithCache(
+        cacheKey,
+        async () => {
+          const res = await apiClient.get(`/students/${dept_id}?${queryStr}`, { withCredentials: true });
+          return res.data;
+        },
+        { force }
+      );
+      if (payload?.data) {
+        setGraduatedStudents(payload.data);
+        setAlumniTotalPages(payload.pagination?.totalPages || 1);
+        setAlumniTotalCount(payload.pagination?.total || 0);
+      } else if (Array.isArray(payload)) {
+        setGraduatedStudents(payload);
+        setAlumniTotalPages(1);
+        setAlumniTotalCount(payload.length);
+      }
+    } catch (err) {
+      console.error(err);
+      toast.error("Failed to load graduated alumni");
+    } finally {
+      setLoadingAlumni(false);
+    }
+  }, [dept_id, cleanDept, showAlumniView, alumniPage, debouncedAlumniSearch]);
+
+  useEffect(() => {
+    fetchStudents();
+  }, [fetchStudents]);
+
+  useEffect(() => {
+    fetchGraduatedStudents();
+  }, [fetchGraduatedStudents]);
 
   const openPromotionHistory = async () => {
     setShowPromotionHistory(true);
@@ -109,8 +217,8 @@ function ManageStudents() {
       );
       toast.success(res.data?.message || "Promotion reverted successfully");
       setRevertTarget(null);
-      fetchStudents();
-      if (loadAnalytics) loadAnalytics();
+      invalidateDeptStudentCaches();
+      fetchStudents(true);
       if (showPromotionHistory) {
         const histRes = await apiClient.get(`/students/promotions/${dept_id}`, { withCredentials: true });
         setPromotionHistory(Array.isArray(histRes.data) ? histRes.data : []);
@@ -161,47 +269,40 @@ function ManageStudents() {
       setNewStudentEmail("");
       setNewStudentSection("");
       setFormErrors({});
-      fetchStudents();
-      if (loadAnalytics) loadAnalytics();
+      invalidateDeptStudentCaches();
+      fetchStudents(true);
     } catch (err) {
       console.error(err);
       toast.error(err.response?.data?.error || "Error adding student");
     }
   };
 
-  // Filter students by semester
-  const semesterStudents = useMemo(() => {
-    if (!selectedSem) return [];
-    return students.filter(s => parseInt(s.sem, 10) === parseInt(selectedSem, 10));
-  }, [students, selectedSem]);
+  const semTotalCount = useMemo(() => {
+    if (!selectedSem) return 0;
+    return Number(summary.semCounts?.[selectedSem] ?? totalCount ?? 0);
+  }, [selectedSem, summary.semCounts, totalCount]);
 
-  // Extract unique sections for filter pills
+  // Available sections from lightweight backend summary
   const availableSections = useMemo(() => {
-    const sections = new Set();
-    semesterStudents.forEach(s => {
-      if (s.section) sections.add(String(s.section).trim().toUpperCase());
-    });
-    return Array.from(sections).sort();
-  }, [semesterStudents]);
+    if (!selectedSem) return [];
+    return summary.sectionsBySem?.[selectedSem] || summary.sections || [];
+  }, [selectedSem, summary.sectionsBySem, summary.sections]);
 
-  // Filter students by search term and section
-  const filteredStudents = useMemo(() => {
-    return semesterStudents.filter(s => {
-      const matchesSection = selectedSectionFilter === "all" || String(s.section).trim().toUpperCase() === selectedSectionFilter;
-      const term = searchTerm.trim().toLowerCase();
-      const matchesSearch = !term || 
-        (s.name && s.name.toLowerCase().includes(term)) ||
-        (s.usn && s.usn.toLowerCase().includes(term)) ||
-        (s.email && s.email.toLowerCase().includes(term));
-      return matchesSection && matchesSearch;
-    });
-  }, [semesterStudents, selectedSectionFilter, searchTerm]);
+  // Current 15 visible rows from server pagination
+  const filteredStudents = students;
+
+  // Option B: Toggle Select All strictly on the visible 15 rows while preserving selections on other pages
+  const allVisibleSelected = useMemo(() => {
+    return filteredStudents.length > 0 && filteredStudents.every(s => selectedStudents.includes(s.usn));
+  }, [filteredStudents, selectedStudents]);
 
   const handleSelectAll = (e) => {
+    const visibleUsns = filteredStudents.map(s => s.usn);
     if (e.target.checked) {
-      setSelectedStudents(filteredStudents.map(s => s.usn));
+      setSelectedStudents(prev => Array.from(new Set([...prev, ...visibleUsns])));
     } else {
-      setSelectedStudents([]);
+      const visibleSet = new Set(visibleUsns);
+      setSelectedStudents(prev => prev.filter(id => !visibleSet.has(id)));
     }
   };
 
@@ -225,8 +326,8 @@ function ManageStudents() {
         setSelectedStudents([]);
       }
       setDeleteTarget(null);
-      fetchStudents();
-      if (loadAnalytics) loadAnalytics();
+      invalidateDeptStudentCaches();
+      fetchStudents(true);
     } catch (err) {
       console.error(err);
       toast.error(err.response?.data?.error || "Error deleting student(s)");
@@ -591,7 +692,7 @@ function ManageStudents() {
                   </button>
                 </>
               )}
-              {selectedSem && semesterStudents.length > 0 && (
+              {selectedSem && semTotalCount > 0 && (
                 <button
                   type="button"
                   className="btn btn-primary hoverable"
@@ -637,14 +738,17 @@ function ManageStudents() {
             </div>
 
             <div className="card" style={{ padding: 0, overflow: "hidden" }}>
-              {graduatedStudents.length === 0 ? (
+              {loadingAlumni ? (
+                <div className="skeleton" style={{ height: "180px", width: "100%" }} />
+              ) : graduatedStudents.length === 0 ? (
                 <EmptyState
                   icon={Award}
                   title="No Graduated Alumni Yet"
                   description="When final-semester students are promoted to Graduated / Alumni, they appear here while preserving all historical feedback records."
                 />
               ) : (
-                <div className="table-responsive-wrapper">
+                  <>
+                  <div className="table-responsive-wrapper">
                   <table style={{ width: "100%", borderCollapse: "collapse", fontSize: "14px", textAlign: "left" }}>
                     <thead>
                       <tr style={{ backgroundColor: "var(--hover-bg)", borderBottom: "1px solid var(--border-color)" }}>
@@ -655,17 +759,7 @@ function ManageStudents() {
                       </tr>
                     </thead>
                     <tbody>
-                      {graduatedStudents
-                        .filter((st) => {
-                          const q = alumniSearch.trim().toLowerCase();
-                          if (!q) return true;
-                          return (
-                            st.usn.toLowerCase().includes(q) ||
-                            (st.name && st.name.toLowerCase().includes(q)) ||
-                            (st.email && st.email.toLowerCase().includes(q))
-                          );
-                        })
-                        .map((st, idx, arr) => (
+                      {graduatedStudents.map((st, idx, arr) => (
                           <tr
                             key={st.usn}
                             style={{ borderBottom: idx === arr.length - 1 ? "none" : "1px solid var(--border-color)" }}
@@ -685,6 +779,16 @@ function ManageStudents() {
                     </tbody>
                   </table>
                 </div>
+                <PaginationControls
+                  page={alumniPage}
+                  totalPages={alumniTotalPages}
+                  totalItems={alumniTotalCount}
+                  pageSize={PAGE_SIZE}
+                  itemLabel="alumni"
+                  loading={loadingAlumni}
+                  onPageChange={setAlumniPage}
+                />
+                </>
               )}
             </div>
           </div>
@@ -695,7 +799,7 @@ function ManageStudents() {
           <>
             <div className="sem-grid-container">
               {[1, 2, 3, 4, 5, 6, 7, 8].map(sem => {
-                const count = students.filter(s => parseInt(s.sem, 10) === sem).length;
+                const count = Number(summary.semCounts?.[sem] || 0);
                 return (
                   <div 
                     key={sem} 
@@ -769,7 +873,7 @@ function ManageStudents() {
                     Graduated / Alumni Directory
                   </div>
                   <div style={{ fontSize: "12.5px", color: "var(--text-secondary)" }}>
-                    Preserved records of graduated cohorts ({graduatedStudents.length} alumni student{graduatedStudents.length === 1 ? "" : "s"})
+                    Preserved records of graduated cohorts ({summary.graduatedTotal || 0} alumni student{(summary.graduatedTotal || 0) === 1 ? "" : "s"})
                   </div>
                 </div>
               </div>
@@ -942,20 +1046,17 @@ function ManageStudents() {
                   className={`filter-pill ${selectedSectionFilter === "all" ? "active" : ""}`}
                   onClick={() => setSelectedSectionFilter("all")}
                 >
-                  All ({semesterStudents.length})
+                  All ({semTotalCount})
                 </button>
-                {availableSections.map(sec => {
-                  const count = semesterStudents.filter(s => String(s.section).toUpperCase() === sec).length;
-                  return (
+                {availableSections.map(sec => (
                     <button 
                       key={sec}
                       className={`filter-pill ${selectedSectionFilter === sec ? "active" : ""}`}
                       onClick={() => setSelectedSectionFilter(sec)}
                     >
-                      Sec {sec} ({count})
+                      Sec {sec}
                     </button>
-                  );
-                })}
+                ))}
               </div>
             </div>
 
@@ -1029,7 +1130,7 @@ function ManageStudents() {
                             <input 
                               type="checkbox" 
                               style={{ cursor: "pointer", width: "16px", height: "16px", accentColor: "var(--primary)" }}
-                              checked={filteredStudents.length > 0 && selectedStudents.length === filteredStudents.length}
+                              checked={allVisibleSelected}
                               onChange={handleSelectAll}
                             />
                           </th>
@@ -1128,13 +1229,13 @@ function ManageStudents() {
                         <input 
                           type="checkbox" 
                           style={{ width: "16px", height: "16px", accentColor: "var(--primary)" }}
-                          checked={filteredStudents.length > 0 && selectedStudents.length === filteredStudents.length}
+                          checked={allVisibleSelected}
                           onChange={handleSelectAll}
                         />
                         Select All ({filteredStudents.length})
                       </label>
                       <span style={{ fontSize: "12px", color: "var(--text-secondary)" }}>
-                        {filteredStudents.length} students
+                        {totalCount} total
                       </span>
                     </div>
 
@@ -1221,6 +1322,15 @@ function ManageStudents() {
                       );
                     })}
                   </div>
+                  <PaginationControls
+                    page={page}
+                    totalPages={totalPages}
+                    totalItems={totalCount}
+                    pageSize={PAGE_SIZE}
+                    itemLabel="students"
+                    loading={loading}
+                    onPageChange={setPage}
+                  />
                 </>
               )}
             </div>
@@ -1253,8 +1363,8 @@ function ManageStudents() {
           onClose={() => setShowBulkModal(false)}
           onSuccess={() => {
             setShowBulkModal(false);
-            fetchStudents();
-            if (loadAnalytics) loadAnalytics();
+            invalidateDeptStudentCaches();
+            fetchStudents(true);
           }} 
         />
       )}
@@ -1272,7 +1382,7 @@ function ManageStudents() {
               }
               return s;
             }));
-            if (loadAnalytics) loadAnalytics();
+            invalidateDeptStudentCaches();
           }}
         />
       )}
@@ -1282,13 +1392,14 @@ function ManageStudents() {
           isOpen={Boolean(promoteModalConfig)}
           dept_id={dept_id}
           students={students}
+          summary={summary}
           initialSem={promoteModalConfig.initialSem}
           selectedUsns={promoteModalConfig.selectedUsns}
           onClose={() => setPromoteModalConfig(null)}
           onSuccess={() => {
             setSelectedStudents([]);
-            fetchStudents();
-            if (loadAnalytics) loadAnalytics();
+            invalidateDeptStudentCaches();
+            fetchStudents(true);
           }}
         />
       )}

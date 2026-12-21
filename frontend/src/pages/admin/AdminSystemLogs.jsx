@@ -1,5 +1,8 @@
-import { useState, useEffect, useMemo } from "react";
+import { useState, useEffect, useCallback } from "react";
 import apiClient from "../../services/apiClient";
+import { fetchWithCache, getCachedData, invalidateCache } from "../../services/queryCache";
+import { useDebounce } from "../../hooks/useDebounce";
+import PaginationControls from "../../components/ui/PaginationControls";
 import { 
   ShieldAlert, 
   AlertTriangle, 
@@ -15,95 +18,74 @@ import {
   MonitorSmartphone
 } from "lucide-react";
 
+const PAGE_SIZE = 15;
+
 export default function AdminSystemLogs() {
   const [logs, setLogs] = useState([]);
   const [loading, setLoading] = useState(true);
   const [searchTerm, setSearchTerm] = useState("");
+  const debouncedSearchTerm = useDebounce(searchTerm, 350);
   const [selectedFilter, setSelectedFilter] = useState("ALL");
   const [selectedDept, setSelectedDept] = useState("ALL");
+  const [page, setPage] = useState(1);
+  const [totalPages, setTotalPages] = useState(1);
+  const [totalCount, setTotalCount] = useState(0);
+  const [metrics, setMetrics] = useState({ total: 0, success: 0, security: 0, uniqueUsers: 0 });
+  const [departments, setDepartments] = useState([]);
 
   useEffect(() => {
-    let isMounted = true;
-    loadLogs(isMounted);
-    return () => { isMounted = false; };
-  }, []);
+    setPage(1);
+  }, [selectedFilter, selectedDept, debouncedSearchTerm]);
 
-  const loadLogs = async (isMounted = true) => {
+  const loadLogs = useCallback(async (force = false) => {
+    const params = new URLSearchParams();
+    params.append("page", page);
+    params.append("limit", PAGE_SIZE);
+    if (selectedDept !== "ALL") params.append("dept_id", selectedDept);
+    if (selectedFilter === "SECURITY" || selectedFilter === "SUCCESS") {
+      params.append("status_group", selectedFilter);
+    }
+    if (debouncedSearchTerm.trim()) params.append("search", debouncedSearchTerm.trim());
+
+    const queryStr = params.toString();
+    const cacheKey = `admin:logs:${queryStr}`;
+
     try {
-      setLoading(true);
-      const res = await apiClient.get("/admin/audit-logs", { withCredentials: true });
-      if (isMounted) setLogs(Array.isArray(res.data) ? res.data : []);
+      if (force) invalidateCache("admin:logs:");
+      if (force || !getCachedData(cacheKey)) setLoading(true);
+      const payload = await fetchWithCache(
+        cacheKey,
+        async () => {
+          const res = await apiClient.get(`/admin/audit-logs?${queryStr}`, { withCredentials: true });
+          return res.data;
+        },
+        { force }
+      );
+
+      if (payload?.data) {
+        setLogs(Array.isArray(payload.data) ? payload.data : []);
+        setTotalPages(payload.pagination?.totalPages || 1);
+        setTotalCount(payload.pagination?.total || 0);
+        if (payload.metrics) setMetrics(payload.metrics);
+        if (Array.isArray(payload.departments)) setDepartments(payload.departments);
+      } else {
+        const list = Array.isArray(payload) ? payload : [];
+        setLogs(list);
+        setTotalPages(1);
+        setTotalCount(list.length);
+      }
     } catch (err) {
       console.error("Error loading audit logs:", err);
     } finally {
-      if (isMounted) setLoading(false);
+      setLoading(false);
     }
-  };
+  }, [page, selectedDept, selectedFilter, debouncedSearchTerm]);
 
-  // Dynamic real metrics calculated from logs
-  const metrics = useMemo(() => {
-    const total = logs.length;
-    let success = 0;
-    let security = 0;
-    const usersSet = new Set();
+  useEffect(() => {
+    loadLogs();
+  }, [loadLogs]);
 
-    logs.forEach(l => {
-      const isSec = l.status === 'failed' || 
-                    l.status === 'warning' || 
-                    l.action?.includes('FAIL') || 
-                    l.action?.includes('BLOCKED') || 
-                    l.action?.includes('SECURITY') ||
-                    l.action?.includes('PURGE');
-      if (isSec) security++;
-      else success++;
-
-      if (l.user_name) usersSet.add(l.user_name);
-    });
-
-    return { total, success, security, uniqueUsers: usersSet.size };
-  }, [logs]);
-
-  // Distinct departments / user entities for filter dropdown
-  const departments = useMemo(() => {
-    const set = new Set();
-    logs.forEach(l => { if (l.user_name) set.add(l.user_name); });
-    return Array.from(set).sort();
-  }, [logs]);
-
-  // Filtered logs based on search, status filter, and department
-  const filteredLogs = useMemo(() => {
-    return logs.filter(log => {
-      // Status filter
-      if (selectedFilter === "SECURITY") {
-        const isSec = log.status === 'failed' || 
-                      log.status === 'warning' || 
-                      log.action?.includes('FAIL') || 
-                      log.action?.includes('BLOCKED') || 
-                      log.action?.includes('SECURITY');
-        if (!isSec) return false;
-      } else if (selectedFilter === "SUCCESS" && log.status !== 'success') {
-        return false;
-      }
-
-      // Department filter
-      if (selectedDept !== "ALL" && log.user_name !== selectedDept) {
-        return false;
-      }
-
-      // Search term
-      if (searchTerm) {
-        const s = searchTerm.toLowerCase();
-        const matches = (log.user_name && log.user_name.toLowerCase().includes(s)) ||
-                        (log.module && log.module.toLowerCase().includes(s)) ||
-                        (log.action && log.action.toLowerCase().includes(s)) ||
-                        (log.details && log.details.toLowerCase().includes(s)) ||
-                        (log.ip_address && log.ip_address.toLowerCase().includes(s));
-        if (!matches) return false;
-      }
-
-      return true;
-    });
-  }, [logs, selectedFilter, selectedDept, searchTerm]);
+  const filteredLogs = logs;
 
   const getStatusIcon = (status, action = "") => {
     if (status === 'failed' || status === 'error' || action.toLowerCase().includes('fail')) {
@@ -147,7 +129,7 @@ export default function AdminSystemLogs() {
         </div>
         <button 
           className="btn" 
-          onClick={() => loadLogs()} 
+          onClick={() => loadLogs(true)} 
           disabled={loading}
           style={{ display: "flex", alignItems: "center", gap: "8px" }}
         >
@@ -281,7 +263,7 @@ export default function AdminSystemLogs() {
         <div style={{ padding: "18px 20px", borderBottom: "1px solid #E5E7EB", display: "flex", justifyContent: "space-between", alignItems: "center" }}>
           <h3 className="title-medium" style={{ margin: 0 }}>System Activity Stream</h3>
           <span style={{ fontSize: "12px", color: "var(--text-muted)" }}>
-            Showing {filteredLogs.length} of {logs.length} entries
+            Showing {filteredLogs.length} of {totalCount} matching entries
           </span>
         </div>
 
@@ -341,6 +323,17 @@ export default function AdminSystemLogs() {
               </tbody>
             </table>
           </div>
+        )}
+        {!loading && (
+          <PaginationControls
+            page={page}
+            totalPages={totalPages}
+            totalItems={totalCount}
+            pageSize={PAGE_SIZE}
+            itemLabel="logs"
+            loading={loading}
+            onPageChange={setPage}
+          />
         )}
       </div>
     </div>
