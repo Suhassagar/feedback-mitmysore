@@ -4,6 +4,7 @@ import { toast } from "react-hot-toast";
 import { io } from "socket.io-client";
 import { useDepartmentStore } from "../../store/useDepartmentStore";
 import { API_BASE_URL } from "../../services/apiClient";
+import { invalidateCache } from "../../services/queryCache";
 
 export default function NotificationBell({ dept_id }) {
   const notifRef = useRef(null);
@@ -32,6 +33,11 @@ export default function NotificationBell({ dept_id }) {
     
     socket.on("NEW_FEEDBACK_RECEIVED", (data) => {
       if (data.dept_id === dept_id) {
+        const cleanDept = String(dept_id || "").toUpperCase();
+        invalidateCache(`analytics:${cleanDept}`);
+        invalidateCache(`sessions:${cleanDept}`);
+        invalidateCache(`faculties:${cleanDept}`);
+        invalidateCache("admin:");
         toast.success("New Feedback Received!", { icon: '🟢' });
       }
     });

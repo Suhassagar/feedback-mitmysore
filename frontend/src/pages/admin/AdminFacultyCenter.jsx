@@ -1,29 +1,75 @@
 import { useState, useEffect } from "react";
 import apiClient from "../../services/apiClient";
+import { fetchWithCache, getCachedData } from "../../services/queryCache";
+import { useDebounce } from "../../hooks/useDebounce";
+import PaginationControls from "../../components/ui/PaginationControls";
 import { useNavigate } from "react-router-dom";
 import { Users, Search, Building, Star, FileText, ArrowRight, Loader2, Filter } from "lucide-react";
 import PageTransition from "../../components/PageTransition";
+
+const PAGE_SIZE = 15;
 
 export default function AdminFacultyCenter() {
   const [faculties, setFaculties] = useState([]);
   const [departments, setDepartments] = useState([]);
   const [loading, setLoading] = useState(true);
   const [searchTerm, setSearchTerm] = useState("");
+  const debouncedSearchTerm = useDebounce(searchTerm, 350);
   const [deptFilter, setDeptFilter] = useState("ALL");
+  const [page, setPage] = useState(1);
+  const [totalPages, setTotalPages] = useState(1);
+  const [totalCount, setTotalCount] = useState(0);
   const navigate = useNavigate();
 
   useEffect(() => {
     let isMounted = true;
-    const fetchData = async () => {
+    const loadDepts = async () => {
       try {
-        setLoading(true);
-        const [facRes, deptRes] = await Promise.all([
-          apiClient.get("/admin/global-faculties", { withCredentials: true }),
-          apiClient.get("/departments", { withCredentials: true })
-        ]);
+        const data = await fetchWithCache("admin:departments-list", async () => {
+          const res = await apiClient.get("/departments", { withCredentials: true });
+          return res.data || [];
+        });
+        if (isMounted) setDepartments(data);
+      } catch (err) {
+        console.error("Error loading departments:", err);
+      }
+    };
+    loadDepts();
+    return () => { isMounted = false; };
+  }, []);
+
+  useEffect(() => {
+    setPage(1);
+  }, [deptFilter, debouncedSearchTerm]);
+
+  useEffect(() => {
+    let isMounted = true;
+    const fetchData = async () => {
+      const params = new URLSearchParams();
+      params.append("page", page);
+      params.append("limit", PAGE_SIZE);
+      if (deptFilter !== "ALL") params.append("dept_id", deptFilter);
+      if (debouncedSearchTerm.trim()) params.append("search", debouncedSearchTerm.trim());
+
+      const queryStr = params.toString();
+      const cacheKey = `admin:faculties:${queryStr}`;
+      try {
+        if (!getCachedData(cacheKey)) setLoading(true);
+        const payload = await fetchWithCache(cacheKey, async () => {
+          const res = await apiClient.get(`/admin/global-faculties?${queryStr}`, { withCredentials: true });
+          return res.data;
+        });
         if (isMounted) {
-          setFaculties(facRes.data || []);
-          setDepartments(deptRes.data || []);
+          if (payload?.data) {
+            setFaculties(payload.data);
+            setTotalPages(payload.pagination?.totalPages || 1);
+            setTotalCount(payload.pagination?.total || 0);
+          } else {
+            const list = Array.isArray(payload) ? payload : [];
+            setFaculties(list);
+            setTotalPages(1);
+            setTotalCount(list.length);
+          }
         }
       } catch (err) {
         console.error("Error loading faculty center:", err);
@@ -34,16 +80,9 @@ export default function AdminFacultyCenter() {
 
     fetchData();
     return () => { isMounted = false; };
-  }, []);
+  }, [page, deptFilter, debouncedSearchTerm]);
 
-  const filteredFaculties = faculties.filter((f) => {
-    const matchesDept = deptFilter === "ALL" || f.dept_id === deptFilter;
-    const matchesSearch =
-      (f.name && f.name.toLowerCase().includes(searchTerm.toLowerCase())) ||
-      (f.faculty_id && f.faculty_id.toLowerCase().includes(searchTerm.toLowerCase())) ||
-      (f.position && f.position.toLowerCase().includes(searchTerm.toLowerCase()));
-    return matchesDept && matchesSearch;
-  });
+  const filteredFaculties = faculties;
 
   return (
     <PageTransition>
@@ -102,15 +141,15 @@ export default function AdminFacultyCenter() {
         {/* METRICS SUMMARY */}
         <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(200px, 1fr))", gap: "16px" }}>
           <div className="card" style={{ padding: "18px" }}>
-            <p style={{ margin: 0, color: "var(--text-muted)", fontSize: "13px", fontWeight: "500" }}>Total Registered Faculty</p>
-            <h2 style={{ margin: "6px 0 0 0", color: "var(--navy)", fontSize: "24px" }}>{faculties.length}</h2>
+            <p style={{ margin: 0, color: "var(--text-muted)", fontSize: "13px", fontWeight: "500" }}>Matching Faculty</p>
+            <h2 style={{ margin: "6px 0 0 0", color: "var(--navy)", fontSize: "24px" }}>{totalCount}</h2>
           </div>
           <div className="card" style={{ padding: "18px" }}>
             <p style={{ margin: 0, color: "var(--text-muted)", fontSize: "13px", fontWeight: "500" }}>Departments Represented</p>
             <h2 style={{ margin: "6px 0 0 0", color: "#4F46E5", fontSize: "24px" }}>{departments.length}</h2>
           </div>
           <div className="card" style={{ padding: "18px" }}>
-            <p style={{ margin: 0, color: "var(--text-muted)", fontSize: "13px", fontWeight: "500" }}>Currently Filtered</p>
+            <p style={{ margin: 0, color: "var(--text-muted)", fontSize: "13px", fontWeight: "500" }}>Current Page</p>
             <h2 style={{ margin: "6px 0 0 0", color: "#16A34A", fontSize: "24px" }}>{filteredFaculties.length}</h2>
           </div>
         </div>
@@ -247,6 +286,17 @@ export default function AdminFacultyCenter() {
                 </tbody>
               </table>
             </div>
+          )}
+          {!loading && (
+            <PaginationControls
+              page={page}
+              totalPages={totalPages}
+              totalItems={totalCount}
+              pageSize={PAGE_SIZE}
+              itemLabel="faculty"
+              loading={loading}
+              onPageChange={setPage}
+            />
           )}
         </div>
 

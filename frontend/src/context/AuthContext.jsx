@@ -3,6 +3,7 @@ import apiClient, { API_BASE_URL } from '../services/apiClient';
 import LoadingFallback from '../components/ui/LoadingFallback';
 import { toast } from 'react-hot-toast';
 import { io } from 'socket.io-client';
+import { clearAllCache } from '../services/queryCache';
 
 const AuthContext = createContext(null);
 
@@ -32,6 +33,7 @@ export const AuthProvider = ({ children }) => {
   }, []);
 
   const login = (userData) => {
+    clearAllCache();
     setUser(userData);
     lastActivityRef.current = Date.now();
   };
@@ -42,6 +44,7 @@ export const AuthProvider = ({ children }) => {
     } catch (err) {
       console.error("Logout failed", err);
     } finally {
+      clearAllCache();
       sessionStorage.removeItem('student_auth_token');
       sessionStorage.removeItem('student_usn');
       sessionStorage.removeItem('active_feedback_session_id');

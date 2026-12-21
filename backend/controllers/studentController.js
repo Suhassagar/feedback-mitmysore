@@ -8,25 +8,39 @@ const cacheService = require('../services/cacheService');
 //=========================================================
 const getStudents = async (req, res) => {
   const { dept_id } = req.params;
-  const page = req.query.page ? parseInt(req.query.page, 10) : null;
-  const limit = req.query.limit ? parseInt(req.query.limit, 10) : null;
-  const sem = req.query.sem ? parseInt(req.query.sem, 10) : null;
+  const rawPage = req.query.page ? parseInt(req.query.page, 10) : null;
+  const rawLimit = req.query.limit ? parseInt(req.query.limit, 10) : null;
+  const page = rawPage && Number.isFinite(rawPage) && rawPage > 0 ? rawPage : null;
+  const limit = rawLimit && Number.isFinite(rawLimit) && rawLimit > 0 ? Math.min(rawLimit, 200) : null;
+  const rawSem = req.query.sem ? parseInt(req.query.sem, 10) : null;
+  const sem = rawSem && Number.isFinite(rawSem) && rawSem > 0 ? rawSem : null;
+  const section = req.query.section && String(req.query.section).trim().toLowerCase() !== 'all'
+    ? String(req.query.section).trim().toUpperCase()
+    : null;
   const search = req.query.search ? String(req.query.search).trim() : null;
+  const includeSummary = req.query.include_summary === 'true';
   const enrollmentStatus = req.query.enrollment_status
     ? String(req.query.enrollment_status).trim().toLowerCase()
     : 'active';
 
-  try {
-    const cleanDept = String(dept_id).trim().toUpperCase();
-    let baseQuery = db('global_students').whereRaw('UPPER(dept_id) = ?', [cleanDept]);
+  const applyEnrollmentFilter = (qb) => {
     if (enrollmentStatus === 'graduated') {
-      baseQuery = baseQuery.where({ enrollment_status: 'graduated' });
-    } else if (enrollmentStatus !== 'all') {
-      baseQuery = baseQuery.where(function() {
+      return qb.where({ enrollment_status: 'graduated' });
+    }
+    if (enrollmentStatus !== 'all') {
+      return qb.where(function() {
         this.where('enrollment_status', 'active').orWhereNull('enrollment_status');
       });
     }
+    return qb;
+  };
+
+  try {
+    const cleanDept = String(dept_id).trim().toUpperCase();
+    let baseQuery = db('global_students').whereRaw('UPPER(dept_id) = ?', [cleanDept]);
+    baseQuery = applyEnrollmentFilter(baseQuery);
     if (sem) baseQuery = baseQuery.where({ sem });
+    if (section) baseQuery = baseQuery.whereRaw('UPPER(TRIM(section)) = ?', [section]);
     if (search) {
       const safeSearch = escapeSqlLike(search);
       baseQuery = baseQuery.where(function() {
@@ -36,21 +50,75 @@ const getStudents = async (req, res) => {
 
     if (page && limit) {
       const offset = (page - 1) * limit;
-      const countRes = await baseQuery.clone().count('* as count').first();
-      const rows = await baseQuery
-        .clone()
-        .orderBy(['sem', 'section', 'usn'])
-        .limit(limit)
-        .offset(offset);
+      const queries = [
+        baseQuery.clone().count('* as count').first(),
+        baseQuery.clone().orderBy(['sem', 'section', 'usn']).limit(limit).offset(offset)
+      ];
+
+      if (includeSummary) {
+        let semSecSummaryQ = db('global_students').whereRaw('UPPER(dept_id) = ?', [cleanDept]);
+        semSecSummaryQ = applyEnrollmentFilter(semSecSummaryQ)
+          .select('sem', db.raw('UPPER(TRIM(section)) as sec'))
+          .count('* as cnt')
+          .groupBy('sem', db.raw('UPPER(TRIM(section))'));
+
+        const statusCountsQ = db('global_students')
+          .whereRaw('UPPER(dept_id) = ?', [cleanDept])
+          .select(db.raw("CASE WHEN enrollment_status = 'graduated' THEN 'graduated' ELSE 'active' END as status_key"))
+          .count('* as cnt')
+          .groupBy('status_key');
+
+        queries.push(semSecSummaryQ, statusCountsQ);
+      }
+
+      const [countRes, rows, semSecRows, statusRows] = await Promise.all(queries);
+      const total = Number(countRes?.count || 0);
+
+      let summary;
+      if (includeSummary) {
+        const semCounts = {};
+        const sectionsBySem = {};
+        const allSectionsSet = new Set();
+
+        (semSecRows || []).forEach(r => {
+          const s = r.sem;
+          const cnt = Number(r.cnt || 0);
+          const sec = r.sec ? String(r.sec).trim().toUpperCase() : '';
+          if (s !== null && s !== undefined) {
+            semCounts[s] = (semCounts[s] || 0) + cnt;
+            if (sec) {
+              if (!sectionsBySem[s]) sectionsBySem[s] = [];
+              if (!sectionsBySem[s].includes(sec)) sectionsBySem[s].push(sec);
+            }
+          }
+          if (sec) allSectionsSet.add(sec);
+        });
+
+        Object.keys(sectionsBySem).forEach(s => sectionsBySem[s].sort());
+
+        const sections = sem && sectionsBySem[sem]
+          ? [...sectionsBySem[sem]]
+          : Array.from(allSectionsSet).sort();
+
+        let activeTotal = 0;
+        let graduatedTotal = 0;
+        (statusRows || []).forEach(r => {
+          if (r.status_key === 'graduated') graduatedTotal = Number(r.cnt || 0);
+          else activeTotal = Number(r.cnt || 0);
+        });
+
+        summary = { semCounts, sectionsBySem, sections, activeTotal, graduatedTotal };
+      }
 
       return res.json({
         data: rows,
         pagination: {
-          total: countRes?.count || 0,
+          total,
           page,
           limit,
-          totalPages: Math.ceil((countRes?.count || 0) / limit)
-        }
+          totalPages: Math.max(1, Math.ceil(total / limit))
+        },
+        ...(summary ? { summary } : {})
       });
     }
 

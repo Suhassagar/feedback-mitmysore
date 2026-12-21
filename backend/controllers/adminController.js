@@ -4,6 +4,17 @@ const cacheService = require('../services/cacheService');
 const bcrypt = require('bcrypt');
 const { escapeSqlLike } = require('../utils/sanitizer');
 
+const parseOptionalPagination = (query, defaultLimit = 15, maxLimit = 200) => {
+  if (!query?.page) return null;
+  const parsedPage = parseInt(query.page, 10);
+  const page = Number.isFinite(parsedPage) && parsedPage > 0 ? parsedPage : 1;
+  const parsedLimit = parseInt(query.limit, 10);
+  const limit = Number.isFinite(parsedLimit) && parsedLimit > 0
+    ? Math.min(parsedLimit, maxLimit)
+    : defaultLimit;
+  return { page, limit, offset: (page - 1) * limit };
+};
+
 const getGlobalMetrics = async (req, res) => {
   try {
     const [
@@ -48,13 +59,55 @@ const getGlobalMetrics = async (req, res) => {
 
 const getGlobalFaculties = async (req, res) => {
   try {
-    const rows = await db('global_faculty as f')
-      .join('department as d', 'f.dept_id', 'd.dept_id')
-      .select(
-        'f.faculty_id', 'f.name', 'f.email', 'f.position', 'f.dob', 'f.joining_date', 'f.dept_id', 'd.dept_name',
-        'f.profile_picture_url',
-        db.raw(`(SELECT ROUND(COALESCE(AVG(rating), 0), 2) FROM global_student_feedback sf WHERE sf.faculty_id = f.faculty_id AND sf.dept_id = f.dept_id AND sf.is_genuine = 1) as avg_rating`)
-      );
+    const paging = parseOptionalPagination(req.query, 15, 200);
+    const dept_id = req.query.dept_id && req.query.dept_id !== 'ALL'
+      ? String(req.query.dept_id).trim().toUpperCase()
+      : null;
+    const search = req.query.search ? String(req.query.search).trim() : null;
+
+    let baseQuery = db('global_faculty as f')
+      .join('department as d', 'f.dept_id', 'd.dept_id');
+
+    if (dept_id) {
+      baseQuery = baseQuery.whereRaw('UPPER(f.dept_id) = ?', [dept_id]);
+    }
+    if (search) {
+      const safeSearch = `%${escapeSqlLike(search)}%`;
+      baseQuery = baseQuery.where(function() {
+        this.where('f.name', 'like', safeSearch)
+          .orWhere('f.faculty_id', 'like', safeSearch)
+          .orWhere('f.position', 'like', safeSearch);
+      });
+    }
+
+    const selectCols = [
+      'f.faculty_id', 'f.name', 'f.email', 'f.position', 'f.dob', 'f.joining_date', 'f.dept_id', 'd.dept_name',
+      'f.profile_picture_url',
+      db.raw(`(SELECT ROUND(COALESCE(AVG(rating), 0), 2) FROM global_student_feedback sf WHERE sf.faculty_id = f.faculty_id AND sf.dept_id = f.dept_id AND sf.is_genuine = 1) as avg_rating`)
+    ];
+
+    if (paging) {
+      const [countRes, rows] = await Promise.all([
+        baseQuery.clone().count('* as count').first(),
+        baseQuery.clone()
+          .select(...selectCols)
+          .orderBy('f.name', 'asc')
+          .limit(paging.limit)
+          .offset(paging.offset)
+      ]);
+      const total = Number(countRes?.count || 0);
+      return res.json({
+        data: rows,
+        pagination: {
+          total,
+          page: paging.page,
+          limit: paging.limit,
+          totalPages: Math.max(1, Math.ceil(total / paging.limit))
+        }
+      });
+    }
+
+    const rows = await baseQuery.select(...selectCols);
     res.json(rows);
   } catch (err) {
     console.error(err);
@@ -124,28 +177,56 @@ const getGlobalStudents = async (req, res) => {
 
 const getGlobalSessions = async (req, res) => {
   try {
-    const rows = await db('global_sessions as s')
-      .join('department as d', 's.dept_id', 'd.dept_id')
-      .select(
-        's.session_id', 's.sem', 's.section', 's.status', 's.created_at', 's.dept_id', 'd.dept_name',
-        db.raw(`(
-          SELECT COUNT(*) FROM global_students st 
-          WHERE UPPER(st.dept_id) = UPPER(s.dept_id) 
-            AND st.sem = s.sem 
-            AND UPPER(TRIM(st.section)) = UPPER(TRIM(s.section))
-        ) as total_students`),
-        db.raw(`(
-          SELECT COALESCE(
-            NULLIF((SELECT COUNT(*) FROM global_students st WHERE st.session_id = s.session_id AND st.feedback_given = 'done'), 0),
-            (SELECT COALESCE(MAX(ROUND(sc.ratings_count / NULLIF((SELECT COUNT(*) FROM global_feedback_questions q WHERE UPPER(q.dept_id) = UPPER(s.dept_id)), 0))), 0)
-             FROM global_faculty_scorecards sc WHERE sc.session_id = s.session_id AND UPPER(sc.dept_id) = UPPER(s.dept_id)),
-            0
-          )
-        ) as completed_students`)
-      )
-      .orderBy('s.created_at', 'desc');
+    const paging = parseOptionalPagination(req.query, 15, 200);
+    const dept_id = req.query.dept_id && req.query.dept_id !== 'ALL'
+      ? String(req.query.dept_id).trim().toUpperCase()
+      : null;
+    const status = req.query.status && req.query.status !== 'ALL'
+      ? String(req.query.status).trim().toLowerCase()
+      : null;
+    const search = req.query.search ? String(req.query.search).trim() : null;
 
-    const enriched = rows.map(s => {
+    let baseQuery = db('global_sessions as s')
+      .join('department as d', 's.dept_id', 'd.dept_id');
+
+    if (dept_id) {
+      baseQuery = baseQuery.whereRaw('UPPER(s.dept_id) = ?', [dept_id]);
+    }
+    if (status === 'active') {
+      baseQuery = baseQuery.where('s.status', 'active');
+    } else if (status === 'inactive') {
+      baseQuery = baseQuery.whereNot('s.status', 'active');
+    }
+    if (search) {
+      const safeSearch = `%${escapeSqlLike(search)}%`;
+      baseQuery = baseQuery.where(function() {
+        this.where('s.session_id', 'like', safeSearch)
+          .orWhere('d.dept_name', 'like', safeSearch)
+          .orWhere('s.dept_id', 'like', safeSearch)
+          .orWhere('s.section', 'like', safeSearch);
+      });
+    }
+
+    const selectCols = [
+      's.session_id', 's.sem', 's.section', 's.status', 's.created_at', 's.dept_id', 'd.dept_name',
+      db.raw(`(
+        SELECT COUNT(*) FROM global_students st 
+        WHERE UPPER(st.dept_id) = UPPER(s.dept_id) 
+          AND st.sem = s.sem 
+          AND UPPER(TRIM(st.section)) = UPPER(TRIM(s.section))
+          AND (st.enrollment_status IS NULL OR st.enrollment_status = 'active')
+      ) as total_students`),
+      db.raw(`(
+        SELECT COALESCE(
+          NULLIF((SELECT COUNT(*) FROM global_students st WHERE st.session_id = s.session_id AND st.feedback_given = 'done'), 0),
+          (SELECT COALESCE(MAX(ROUND(sc.ratings_count / NULLIF((SELECT COUNT(*) FROM global_feedback_questions q WHERE UPPER(q.dept_id) = UPPER(s.dept_id)), 0))), 0)
+           FROM global_faculty_scorecards sc WHERE sc.session_id = s.session_id AND UPPER(sc.dept_id) = UPPER(s.dept_id)),
+          0
+        )
+      ) as completed_students`)
+    ];
+
+    const enrichRow = (s) => {
       const total = parseInt(s.total_students, 10) || 0;
       const completed = parseInt(s.completed_students, 10) || 0;
       const turnout_pct = total > 0 ? parseFloat(((completed / total) * 100).toFixed(1)) : 0;
@@ -155,9 +236,47 @@ const getGlobalSessions = async (req, res) => {
         completed_students: completed,
         turnout_pct
       };
-    });
+    };
 
-    res.json(enriched);
+    if (paging) {
+      const [countRes, rows, statusSummaryRows] = await Promise.all([
+        baseQuery.clone().count('* as count').first(),
+        baseQuery.clone()
+          .select(...selectCols)
+          .orderBy('s.created_at', 'desc')
+          .limit(paging.limit)
+          .offset(paging.offset),
+        db('global_sessions')
+          .select(db.raw("CASE WHEN status = 'active' THEN 'active' ELSE 'inactive' END as status_key"))
+          .count('* as cnt')
+          .groupBy('status_key')
+      ]);
+
+      const total = Number(countRes?.count || 0);
+      let activeCount = 0;
+      let closedCount = 0;
+      (statusSummaryRows || []).forEach(r => {
+        if (r.status_key === 'active') activeCount = Number(r.cnt || 0);
+        else closedCount = Number(r.cnt || 0);
+      });
+
+      return res.json({
+        data: rows.map(enrichRow),
+        pagination: {
+          total,
+          page: paging.page,
+          limit: paging.limit,
+          totalPages: Math.max(1, Math.ceil(total / paging.limit))
+        },
+        summary: { activeCount, closedCount }
+      });
+    }
+
+    const rows = await baseQuery
+      .select(...selectCols)
+      .orderBy('s.created_at', 'desc');
+
+    res.json(rows.map(enrichRow));
   } catch (err) {
     console.error(err);
     res.status(500).json({ error: "Internal server error" });
@@ -282,6 +401,7 @@ const resetDepartmentFaculty = async (req, res) => {
 const getDepartmentLogs = async (req, res) => {
   const { dept_id } = req.params;
   const { action, search, limit = 100 } = req.query;
+  const paging = parseOptionalPagination(req.query, 15, 200);
   const { role, dept_id: session_dept_id } = req.session || {};
 
   const cleanDept = String(dept_id).trim().toUpperCase();
@@ -316,19 +436,56 @@ const getDepartmentLogs = async (req, res) => {
       });
     }
 
+    const selectCols = [
+      'log_id',
+      'dept_id',
+      'action_type',
+      'entity',
+      'description',
+      'ip_address',
+      'device_info',
+      'created_at',
+      db.raw("COALESCE(status, 'SUCCESS') as status"),
+      db.raw("DATE_FORMAT(created_at, '%b %d, %Y %I:%i %p') AS formatted_date")
+    ];
+
+    if (paging) {
+      const [countRes, logs, statusCountsRows] = await Promise.all([
+        query.clone().count('* as count').first(),
+        query.clone()
+          .select(...selectCols)
+          .orderBy('log_id', 'desc')
+          .limit(paging.limit)
+          .offset(paging.offset),
+        query.clone()
+          .select(db.raw("UPPER(COALESCE(status, 'SUCCESS')) as st"))
+          .count('* as cnt')
+          .groupBy('st')
+      ]);
+
+      const total = Number(countRes?.count || 0);
+      let success = 0;
+      let security = 0;
+      (statusCountsRows || []).forEach(r => {
+        const cnt = Number(r.cnt || 0);
+        if (r.st === 'FAILED' || r.st === 'WARNING') security += cnt;
+        else success += cnt;
+      });
+
+      return res.json({
+        data: logs,
+        pagination: {
+          total,
+          page: paging.page,
+          limit: paging.limit,
+          totalPages: Math.max(1, Math.ceil(total / paging.limit))
+        },
+        metrics: { total, success, security }
+      });
+    }
+
     const logs = await query
-      .select(
-        'log_id',
-        'dept_id',
-        'action_type',
-        'entity',
-        'description',
-        'ip_address',
-        'device_info',
-        'created_at',
-        db.raw("COALESCE(status, 'SUCCESS') as status"),
-        db.raw("DATE_FORMAT(created_at, '%b %d, %Y %I:%i %p') AS formatted_date")
-      )
+      .select(...selectCols)
       .orderBy('log_id', 'desc')
       .limit(Math.min(parseInt(limit, 10) || 100, 500));
 
@@ -506,7 +663,8 @@ const updateAdminUsername = async (req, res) => {
 };
 
 const getAdminAuditLogs = async (req, res) => {
-  const { action, dept_id, search, limit = 150 } = req.query;
+  const { action, dept_id, search, status_group, limit = 150 } = req.query;
+  const paging = parseOptionalPagination(req.query, 15, 200);
   try {
     let query = db('global_department_activity_logs');
 
@@ -516,6 +674,20 @@ const getAdminAuditLogs = async (req, res) => {
 
     if (action && action !== 'ALL') {
       query = query.andWhereRaw('UPPER(action_type) = ?', [String(action).toUpperCase()]);
+    }
+
+    const securityPredicate = (builder) => {
+      builder.whereRaw("UPPER(COALESCE(status, 'SUCCESS')) IN ('FAILED', 'WARNING')")
+        .orWhere('action_type', 'like', '%FAIL%')
+        .orWhere('action_type', 'like', '%BLOCKED%')
+        .orWhere('action_type', 'like', '%SECURITY%')
+        .orWhere('action_type', 'like', '%PURGE%');
+    };
+
+    if (status_group === 'SECURITY') {
+      query = query.andWhere(securityPredicate);
+    } else if (status_group === 'SUCCESS') {
+      query = query.andWhereNot(securityPredicate);
     }
 
     if (search && search.trim() !== '') {
@@ -528,18 +700,58 @@ const getAdminAuditLogs = async (req, res) => {
       });
     }
 
+    const selectCols = [
+      'log_id',
+      'created_at as timestamp',
+      'entity as module',
+      'dept_id as user_name',
+      'action_type as action',
+      'description as details',
+      'ip_address',
+      'device_info',
+      db.raw("LOWER(COALESCE(status, 'SUCCESS')) as status")
+    ];
+
+    if (paging) {
+      const [countRes, logs, secCountRes, deptRows] = await Promise.all([
+        query.clone().count('* as count').first(),
+        query.clone()
+          .select(...selectCols)
+          .orderBy('log_id', 'desc')
+          .limit(paging.limit)
+          .offset(paging.offset),
+        db('global_department_activity_logs').where(securityPredicate).count('* as count').first(),
+        db('global_department_activity_logs').distinct('dept_id')
+      ]);
+
+      const total = Number(countRes?.count || 0);
+      const allSecurity = Number(secCountRes?.count || 0);
+      const totalAllRes = await db('global_department_activity_logs').count('* as count').first();
+      const totalAll = Number(totalAllRes?.count || 0);
+      const departments = Array.from(
+        new Set((deptRows || []).map(r => r.dept_id).filter(Boolean))
+      ).sort();
+
+      return res.json({
+        data: logs,
+        pagination: {
+          total,
+          page: paging.page,
+          limit: paging.limit,
+          totalPages: Math.max(1, Math.ceil(total / paging.limit))
+        },
+        metrics: {
+          total: totalAll,
+          success: Math.max(0, totalAll - allSecurity),
+          security: allSecurity,
+          uniqueUsers: departments.length
+        },
+        departments
+      });
+    }
+
     const logs = await query
-      .select(
-        'log_id',
-        'created_at as timestamp',
-        'entity as module',
-        'dept_id as user_name',
-        'action_type as action',
-        'description as details',
-        'ip_address',
-        'device_info',
-        db.raw("LOWER(COALESCE(status, 'SUCCESS')) as status")
-      )
+      .select(...selectCols)
       .orderBy('log_id', 'desc')
       .limit(Math.min(parseInt(limit, 10) || 150, 500));
 

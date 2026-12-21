@@ -1,5 +1,6 @@
 import React, { useState, useEffect } from "react";
 import apiClient from "../../services/apiClient";
+import { fetchWithCache, getCachedData } from "../../services/queryCache";
 import { toast } from "react-hot-toast";
 import {
   FileText, FileSpreadsheet, Download, Building, Award, User,
@@ -23,10 +24,12 @@ export default function AdminReports() {
   // Load all departments on mount
   useEffect(() => {
     const loadDepts = async () => {
-      setLoading(true);
+      if (!getCachedData("admin:department-summaries")) setLoading(true);
       try {
-        const res = await apiClient.get("/admin/department-summaries", { withCredentials: true });
-        const depts = res.data || [];
+        const depts = await fetchWithCache("admin:department-summaries", async () => {
+          const res = await apiClient.get("/admin/department-summaries", { withCredentials: true });
+          return res.data || [];
+        });
         setDepartments(depts);
         if (depts.length > 0) {
           setSelectedDeptId(depts[0].dept_id);
@@ -46,33 +49,37 @@ export default function AdminReports() {
     if (!selectedDeptId) return;
 
     const loadDeptDetails = async () => {
-      setDeptLoading(true);
+      const cleanDept = String(selectedDeptId).toUpperCase();
+      const hasCached = Boolean(getCachedData(`analytics:${cleanDept}`) && getCachedData(`faculties:${cleanDept}`));
+      if (!hasCached) setDeptLoading(true);
       try {
-        // 1. Fetch analytics
-        const [analyticsRes, facultiesRes] = await Promise.all([
-          apiClient.get(`/analytics/department/${selectedDeptId}`, { withCredentials: true }).catch(() => ({ data: {} })),
-          apiClient.get(`/faculty/by-dept/${selectedDeptId}`, { withCredentials: true }).catch(() => ({ data: [] }))
+        const [analyticsData, facultiesData] = await Promise.all([
+          fetchWithCache(`analytics:${cleanDept}`, async () => {
+            const res = await apiClient.get(`/analytics/department/${selectedDeptId}`, { withCredentials: true }).catch(() => ({ data: {} }));
+            return res.data || {};
+          }),
+          fetchWithCache(`faculties:${cleanDept}`, async () => {
+            const res = await apiClient.get(`/faculty/by-dept/${selectedDeptId}`, { withCredentials: true }).catch(() => ({ data: [] }));
+            const rawFaculties = res.data || [];
+            const mapped = rawFaculties.map((f) => {
+              const ratingNum = parseFloat(f.avg_rating);
+              const hasFeedback = (f.total_feedback && parseInt(f.total_feedback, 10) > 0) || ratingNum > 0;
+              return {
+                ...f,
+                avgRating: hasFeedback ? ratingNum.toFixed(2) : "N/A"
+              };
+            });
+            mapped.sort((a, b) => {
+              if (a.avgRating === "N/A") return 1;
+              if (b.avgRating === "N/A") return -1;
+              return parseFloat(b.avgRating) - parseFloat(a.avgRating);
+            });
+            return mapped;
+          })
         ]);
 
-        const rawFaculties = facultiesRes.data || [];
-
-        // Direct database-weighted ratings from backend
-        const facultiesWithRatings = rawFaculties.map((f) => {
-          const ratingNum = parseFloat(f.avg_rating);
-          const hasFeedback = (f.total_feedback && parseInt(f.total_feedback) > 0) || ratingNum > 0;
-          return {
-            ...f,
-            avgRating: hasFeedback ? ratingNum.toFixed(2) : "N/A"
-          };
-        });
-
-        facultiesWithRatings.sort((a, b) => {
-          if (a.avgRating === "N/A") return 1;
-          if (b.avgRating === "N/A") return -1;
-          return parseFloat(b.avgRating) - parseFloat(a.avgRating);
-        });
-
-        setDeptAnalytics(analyticsRes.data || {});
+        setDeptAnalytics(analyticsData || {});
+        const facultiesWithRatings = facultiesData || [];
         setFaculties(facultiesWithRatings);
         if (facultiesWithRatings.length > 0) {
           setSelectedFacultyId(facultiesWithRatings[0].faculty_id);

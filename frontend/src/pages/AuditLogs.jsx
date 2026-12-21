@@ -1,5 +1,8 @@
-import React, { useState, useEffect, useMemo } from "react";
+import React, { useState, useEffect, useCallback } from "react";
 import apiClient from "../services/apiClient";
+import { fetchWithCache, getCachedData, invalidateCache } from "../services/queryCache";
+import { useDebounce } from "../hooks/useDebounce";
+import PaginationControls from "../components/ui/PaginationControls";
 import { useParams } from "react-router-dom";
 import { formatDistanceToNow, parse } from "date-fns";
 import { 
@@ -23,25 +26,59 @@ import {
 import PageTransition from "../components/PageTransition";
 import EmptyState from "../components/ui/EmptyState";
 
+const PAGE_SIZE = 15;
+
 export default function AuditLogs() {
   const { dept_id } = useParams();
+  const cleanDept = String(dept_id || "").toUpperCase();
   const [logs, setLogs] = useState([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
   const [searchTerm, setSearchTerm] = useState("");
+  const debouncedSearchTerm = useDebounce(searchTerm, 350);
   const [selectedAction, setSelectedAction] = useState("ALL");
+  const [page, setPage] = useState(1);
+  const [totalPages, setTotalPages] = useState(1);
+  const [totalCount, setTotalCount] = useState(0);
 
   useEffect(() => {
-    fetchLogs();
-  }, [dept_id]);
+    setPage(1);
+  }, [dept_id, selectedAction, debouncedSearchTerm]);
 
-  const fetchLogs = async () => {
+  const fetchLogs = useCallback(async (force = false) => {
+    const params = new URLSearchParams();
+    params.append("page", page);
+    params.append("limit", PAGE_SIZE);
+    if (selectedAction !== "ALL") params.append("action", selectedAction);
+    if (debouncedSearchTerm.trim()) params.append("search", debouncedSearchTerm.trim());
+
+    const queryStr = params.toString();
+    const cacheKey = `logs:${cleanDept}:${queryStr}`;
+
     try {
-      setLoading(true);
-      const res = await apiClient.get(`/logs/department/${dept_id}`, {
-        withCredentials: true,
-      });
-      setLogs(Array.isArray(res.data) ? res.data : []);
+      if (force) invalidateCache(`logs:${cleanDept}:`);
+      if (force || !getCachedData(cacheKey)) setLoading(true);
+      const payload = await fetchWithCache(
+        cacheKey,
+        async () => {
+          const res = await apiClient.get(`/logs/department/${dept_id}?${queryStr}`, {
+            withCredentials: true,
+          });
+          return res.data;
+        },
+        { force }
+      );
+
+      if (payload?.data) {
+        setLogs(Array.isArray(payload.data) ? payload.data : []);
+        setTotalPages(payload.pagination?.totalPages || 1);
+        setTotalCount(payload.pagination?.total || 0);
+      } else {
+        const list = Array.isArray(payload) ? payload : [];
+        setLogs(list);
+        setTotalPages(1);
+        setTotalCount(list.length);
+      }
       setError(null);
     } catch (err) {
       console.error("Failed to fetch logs:", err);
@@ -49,7 +86,11 @@ export default function AuditLogs() {
     } finally {
       setLoading(false);
     }
-  };
+  }, [dept_id, cleanDept, page, selectedAction, debouncedSearchTerm]);
+
+  useEffect(() => {
+    fetchLogs();
+  }, [fetchLogs]);
 
   const getActionIcon = (action_type, status) => {
     if (status === 'FAILED') return <XCircle size={18} color="#DC2626" />;
@@ -105,34 +146,8 @@ export default function AuditLogs() {
     }
   };
 
-  // Client-side filtering for immediate snappy response
-  const filteredLogs = useMemo(() => {
-    return logs.filter((log) => {
-      // Exclude student and faculty logins/logouts from department logs
-      const desc = (log.description || '').toLowerCase();
-      if (
-        log.entity === 'STUDENT_AUTH' || 
-        desc.startsWith('student ') || 
-        desc.includes('faculty member ') || 
-        desc.includes('student logged') || 
-        desc.includes('faculty logged')
-      ) {
-        return false;
-      }
-
-      const matchesAction = selectedAction === "ALL" || 
-        String(log.action_type).toUpperCase() === selectedAction.toUpperCase();
-      
-      const searchLower = searchTerm.toLowerCase();
-      const matchesSearch = !searchTerm || 
-        (log.description && log.description.toLowerCase().includes(searchLower)) ||
-        (log.entity && log.entity.toLowerCase().includes(searchLower)) ||
-        (log.ip_address && log.ip_address.toLowerCase().includes(searchLower)) ||
-        (log.device_info && log.device_info.toLowerCase().includes(searchLower));
-
-      return matchesAction && matchesSearch;
-    });
-  }, [logs, selectedAction, searchTerm]);
+  // Current server-paginated 15 rows
+  const filteredLogs = logs;
 
   const actionTypes = ["ALL", "LOGIN", "LOGOUT", "UPLOAD", "CREATE", "DELETE", "SUBMIT", "SECURITY"];
 
@@ -151,7 +166,7 @@ export default function AuditLogs() {
           </div>
           <button 
             className="btn" 
-            onClick={fetchLogs} 
+            onClick={() => fetchLogs(true)} 
             disabled={loading}
             style={{ display: "flex", alignItems: "center", gap: "8px" }}
           >
@@ -331,6 +346,17 @@ export default function AuditLogs() {
                 );
               })}
             </div>
+          )}
+          {!loading && !error && (
+            <PaginationControls
+              page={page}
+              totalPages={totalPages}
+              totalItems={totalCount}
+              pageSize={PAGE_SIZE}
+              itemLabel="logs"
+              loading={loading}
+              onPageChange={setPage}
+            />
           )}
         </div>
       </div>
