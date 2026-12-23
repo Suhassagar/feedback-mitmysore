@@ -38,6 +38,10 @@ const addFaculty = async (req, res) => {
       .insert({ user_id: email, role: 'faculty', dept_id })
       .onConflict('user_id').ignore();
 
+    if (dept_id) {
+      await logActivity(req, dept_id, 'CREATE', 'FACULTY', `Added faculty ${name || faculty_id} (${faculty_id})`);
+    }
+
     res.json({
       success: true,
       ...(resolvedPwd.isGenerated ? { generated_password: resolvedPwd.password } : {})
@@ -145,6 +149,10 @@ const approveFaculty = async (req, res) => {
 
     await trx('global_pending_faculty_registrations').where({ id: pending_id }).del();
 
+    if (dept_id) {
+      await logActivity(req, dept_id, 'CREATE', 'FACULTY', `Approved faculty registration ${name} (${faculty_id})`);
+    }
+
     await trx.commit();
     res.json({
       success: true,
@@ -182,6 +190,9 @@ const rejectFaculty = async (req, res) => {
     }
 
     await db('global_pending_faculty_registrations').where({ id: pending.id }).del();
+    if (pending.dept_id) {
+      await logActivity(req, pending.dept_id, 'DELETE', 'FACULTY', `Rejected faculty registration ${pending.name || pending.faculty_id} (${pending.faculty_id})`);
+    }
     res.json({ success: true, message: "Registration rejected." });
   } catch (err) {
     console.error("Error rejecting faculty:", err);
@@ -208,6 +219,10 @@ const updateFaculty = async (req, res) => {
       updatePayload.profile_picture_url = profile_picture_url;
     }
     await q.update(updatePayload);
+
+    if (dept_id) {
+      await logActivity(req, dept_id, 'UPDATE', 'FACULTY', `Updated faculty details for ${name || faculty_id} (${faculty_id})`);
+    }
       
     res.json({ success: true, message: "Faculty updated" });
   } catch (err) {
@@ -548,9 +563,7 @@ const bulkUploadFaculty = async (req, res) => {
         .merge({ dept_id: safeDeptId, role: 'faculty' });
     }
 
-    if (req.session?.role === 'department') {
-      await logActivity(req, cleanDeptId, 'UPLOAD', 'FACULTY', `Bulk uploaded ${insertedCount} faculty members`);
-    }
+    await logActivity(req, cleanDeptId, 'UPLOAD', 'FACULTY', `Bulk uploaded ${insertedCount} faculty members`);
 
     await trx.commit();
     res.json({

@@ -199,7 +199,7 @@ const sessionMiddleware = session({
     httpOnly: true,
     secure: env.NODE_ENV === "production", 
     sameSite: env.NODE_ENV === "production" ? "none" : "lax",
-    maxAge: 24 * 60 * 1000 // 24 minutes inactivity timeout
+    maxAge: 30 * 60 * 1000 // Keep 30m cookie window so 24m client inactivity logout completes before expiry
   },
 });
 
@@ -237,19 +237,20 @@ io.on("connection", (socket) => {
   const session = socket.request?.session;
   console.log("WebSocket client connected:", socket.id, "Session user:", session?.username || session?.faculty_id || session?.dept_id || session?.usn || "anonymous");
 
-  // Track authenticated user session tabs (Admin, Department, Faculty)
-  let userKey = null;
+  // Track authenticated user session tabs (Admin, Department, Faculty) per browser session
   if (session && session.role && session.role !== 'student') {
-    userKey = `${session.role}:${session.dept_id || session.faculty_id || session.username}`;
-    socket.userKey = userKey;
+    const tabKey = socket.request?.sessionID
+      ? `sid:${socket.request.sessionID}`
+      : `${session.role}:${session.dept_id || session.faculty_id || session.username}`;
+    socket.userKey = tabKey;
     socket.userSession = { ...session };
     socket.userSessionId = socket.request?.sessionID;
-    activeTabs[userKey] = (activeTabs[userKey] || 0) + 1;
+    activeTabs[tabKey] = (activeTabs[tabKey] || 0) + 1;
 
-    if (disconnectTimeouts[userKey]) {
-      clearTimeout(disconnectTimeouts[userKey]);
-      delete disconnectTimeouts[userKey];
-      console.log(`[AUTH] Reconnected within grace period for ${userKey} (Timer cleared)`);
+    if (disconnectTimeouts[tabKey]) {
+      clearTimeout(disconnectTimeouts[tabKey]);
+      delete disconnectTimeouts[tabKey];
+      console.log(`[AUTH] Reconnected within grace period for ${tabKey} (Timer cleared)`);
     }
   }
 
@@ -271,16 +272,18 @@ io.on("connection", (socket) => {
     if (!dept_id) return;
     socket.dept_id = dept_id;
 
-    if (!socket.userKey && session.role) {
-      const uKey = `${session.role}:${session.dept_id || session.faculty_id || session.username}`;
-      socket.userKey = uKey;
+    if (!socket.userKey && session.role && session.role !== 'student') {
+      const tabKey = socket.request?.sessionID
+        ? `sid:${socket.request.sessionID}`
+        : `${session.role}:${session.dept_id || session.faculty_id || session.username}`;
+      socket.userKey = tabKey;
       socket.userSession = { ...session };
       socket.userSessionId = socket.request?.sessionID;
-      activeTabs[uKey] = (activeTabs[uKey] || 0) + 1;
+      activeTabs[tabKey] = (activeTabs[tabKey] || 0) + 1;
 
-      if (disconnectTimeouts[uKey]) {
-        clearTimeout(disconnectTimeouts[uKey]);
-        delete disconnectTimeouts[uKey];
+      if (disconnectTimeouts[tabKey]) {
+        clearTimeout(disconnectTimeouts[tabKey]);
+        delete disconnectTimeouts[tabKey];
       }
     }
   });

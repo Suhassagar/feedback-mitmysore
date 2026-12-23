@@ -139,9 +139,7 @@ const createSession = async (req, res) => {
     }
     
     // Write to Audit Log
-    if (req.session?.role === 'department') {
-      await logActivity(req, dept_id, 'CREATE', 'SESSION', `Created ${totalCycles}-cycle feedback session ${session_id} for Sem ${sem} Sec ${section}`);
-    }
+    await logActivity(req, dept_id, 'CREATE', 'SESSION', `Created ${totalCycles}-cycle feedback session ${session_id} for Sem ${sem} Sec ${section}`);
 
     await trx.commit();
     cacheService.delPattern('sessions:*');
@@ -382,11 +380,9 @@ const toggleSessionStatus = async (req, res) => {
     }
 
     // Fire-and-forget audit log so remote DB insert does not block toggle latency
-    if (req.session?.role === 'department') {
-      Promise.resolve(
-        logActivity(req, session.dept_id, 'UPDATE', 'SESSION', `Toggled session ${session_id} to ${newStatus}`)
-      ).catch(logErr => console.error('Async toggleSessionStatus logActivity error:', logErr.message));
-    }
+    Promise.resolve(
+      logActivity(req, session.dept_id, 'UPDATE', 'SESSION', `Toggled session ${session_id} to ${newStatus}`)
+    ).catch(logErr => console.error('Async toggleSessionStatus logActivity error:', logErr.message));
 
     res.json({ success: true, session_id, status: newStatus, message: `Session status changed to ${newStatus}` });
   } catch (err) {
@@ -431,9 +427,7 @@ const archiveSession = async (req, res) => {
       .whereNot('feedback_given', 'done')
       .update({ session_id: null, feedback_given: 'missing' });
 
-    if (req.session?.role === 'department') {
-      await logActivity(req, actualDeptId, 'ARCHIVE', 'SESSION', `Archived feedback session ${session_id}`);
-    }
+    await logActivity(req, actualDeptId, 'ARCHIVE', 'SESSION', `Archived feedback session ${session_id}`);
 
     await trx.commit();
     cacheService.delPattern('sessions:*');
@@ -957,9 +951,7 @@ const restoreSession = async (req, res) => {
         archived_at: null
       });
 
-    if (req.session?.role === 'department') {
-      await logActivity(req, session.dept_id, 'RESTORE', 'SESSION', `Restored session ${session_id} from archive`);
-    }
+    await logActivity(req, session.dept_id, 'RESTORE', 'SESSION', `Restored session ${session_id} from archive`);
 
     cacheService.delPattern('sessions:*');
     cacheService.delPattern('questions:session:*');
@@ -1008,9 +1000,7 @@ const purgeSession = async (req, res) => {
     await trx('global_students').where({ session_id, dept_id: actualDeptId }).update({ session_id: null, feedback_given: 'missing' });
     await trx('global_sessions').where({ session_id, dept_id: actualDeptId }).del();
 
-    if (req.session?.role === 'department') {
-      await logActivity(req, actualDeptId, 'PURGE', 'SESSION', `Permanently purged archived session ${session_id}`);
-    }
+    await logActivity(req, actualDeptId, 'PURGE', 'SESSION', `Permanently purged archived session ${session_id}`);
 
     await trx.commit();
     cacheService.delPattern('sessions:*');
@@ -1258,6 +1248,8 @@ const notifyStudents = async (req, res) => {
         error: `Failed to deliver emails to ${failCount} student(s). Reason: ${lastError || "SMTP connection/authentication failed"}. Please check EMAIL_USER and EMAIL_PASS in Render environment settings.`
       });
     }
+
+    await logActivity(req, dept_id || session.dept_id, 'NOTIFY', 'SESSION', `Sent feedback notifications for session ${session_id} (${successCount} sent)`);
 
     res.json({ 
       success: true, 

@@ -409,8 +409,6 @@ const submitFeedback = async (req, res) => {
       io: req.app?.get('io')
     });
 
-    await logActivity(req, dept_id, 'SUBMIT', 'FEEDBACK', `Anonymous feedback submitted for session ${verifiedSessionId} (${ratingsToInsert.length} ratings queued, integrity: ${integrity_status})`, 'SUCCESS');
-
   } catch (err) {
     console.error("Error staging feedback:", err);
     res.status(500).json({ error: "Server error" });
@@ -510,6 +508,7 @@ const addQuestion = async (req, res) => {
     const [id] = await db('global_feedback_questions').insert({
       question_text: cleanText, question_heading: cleanHeading, dept_id
     });
+    await logActivity(req, dept_id, 'CREATE', 'QUESTION', `Added feedback question (${cleanHeading})`);
     // Invalidate questions cache across all departments & active sessions
     cacheService.delPattern('questions:*');
     res.json({ message: "Question added successfully", question_id: id });
@@ -568,7 +567,7 @@ const bulkUploadQuestions = async (req, res) => {
       }
     }
     
-    if (req.session?.role === 'department') {
+    if (req.session?.role === 'department' || req.session?.role === 'admin') {
       await logActivity(req, dept_id, 'UPLOAD', 'QUESTION', `Bulk uploaded ${insertedCount} questions (${skippedCount} duplicates skipped)`);
     }
 
@@ -593,6 +592,9 @@ const updateQuestion = async (req, res) => {
     const q = db('global_feedback_questions').where({ question_id: id });
     if (dept_id) q.andWhere({ dept_id });
     await q.update({ question_text });
+    if (dept_id) {
+      await logActivity(req, dept_id, 'UPDATE', 'QUESTION', `Updated feedback question #${id}`);
+    }
     // Invalidate questions cache across all departments & active sessions
     cacheService.delPattern('questions:*');
     res.json({ message: "Question updated successfully" });
@@ -615,6 +617,9 @@ const deleteQuestion = async (req, res) => {
     }
     await feedbackQuery.del();
     await questionQuery.del();
+    if (dept_id) {
+      await logActivity(req, dept_id, 'DELETE', 'QUESTION', `Deleted feedback question #${id}`);
+    }
     // Invalidate questions cache across all departments & active sessions
     cacheService.delPattern('questions:*');
     res.json({ message: "Question deleted successfully" });
