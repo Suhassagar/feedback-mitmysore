@@ -30,6 +30,9 @@ const updateCourse = async (req, res) => {
     const q = db('global_course').where({ course_code });
     if (dept_id) q.andWhere({ dept_id });
     await q.update({ course_name, sem });
+    if (dept_id) {
+      await logActivity(req, dept_id, 'UPDATE', 'COURSE', `Updated subject ${course_code}${course_name ? ` (${course_name})` : ''}`);
+    }
     res.json({ success: true, message: "Course updated" });
   } catch (err) {
     console.error("UPDATE COURSE ERR:", err);
@@ -48,6 +51,9 @@ const deleteCourse = async (req, res) => {
     const q = db('global_course').where({ course_code });
     if (dept_id) q.andWhere({ dept_id });
     await q.update({ is_active: false });
+    if (dept_id) {
+      await logActivity(req, dept_id, 'DELETE', 'COURSE', `Deactivated subject ${course_code}`);
+    }
     res.json({ success: true, message: "Course deactivated" });
   } catch (err) {
     console.error("DELETE COURSE ERR:", err);
@@ -95,9 +101,7 @@ const bulkUploadCourses = async (req, res) => {
       }
     }
     
-    if (req.session?.role === 'department') {
-      await logActivity(req, dept_id, 'UPLOAD', 'COURSE', `Bulk uploaded ${insertedCount} subjects`);
-    }
+    await logActivity(req, cleanDeptId, 'UPLOAD', 'COURSE', `Bulk uploaded ${insertedCount} subjects`);
 
     await trx.commit();
     res.json({ message: "Bulk upload successful", inserted: insertedCount });

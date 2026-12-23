@@ -414,10 +414,12 @@ const getDepartmentLogs = async (req, res) => {
   try {
     let query = db('global_department_activity_logs')
       .whereRaw('UPPER(dept_id) = ?', [cleanDept])
-      .whereNotIn('entity', ['STUDENT_AUTH'])
+      .whereNotIn('entity', ['STUDENT_AUTH', 'FEEDBACK'])
+      .andWhereNot('action_type', 'SUBMIT')
       .andWhere(builder => {
         builder.whereNot('description', 'like', 'Student %')
-          .andWhereNot('description', 'like', '%Faculty member %')
+          .andWhereNot('description', 'like', 'Faculty member (%logged in%')
+          .andWhereNot('description', 'like', 'Faculty member (%logged out%')
           .andWhereNot('description', 'like', 'STUDENT logged%')
           .andWhereNot('description', 'like', 'FACULTY logged%');
       });
@@ -666,7 +668,12 @@ const getAdminAuditLogs = async (req, res) => {
   const { action, dept_id, search, status_group, limit = 150 } = req.query;
   const paging = parseOptionalPagination(req.query, 15, 200);
   try {
-    let query = db('global_department_activity_logs');
+    const excludeFeedbackSubmission = (builder) => {
+      builder.whereNot('entity', 'FEEDBACK')
+        .andWhereNot('action_type', 'SUBMIT');
+    };
+
+    let query = db('global_department_activity_logs').where(excludeFeedbackSubmission);
 
     if (dept_id && dept_id !== 'ALL') {
       query = query.whereRaw('UPPER(dept_id) = ?', [String(dept_id).toUpperCase()]);
@@ -720,13 +727,13 @@ const getAdminAuditLogs = async (req, res) => {
           .orderBy('log_id', 'desc')
           .limit(paging.limit)
           .offset(paging.offset),
-        db('global_department_activity_logs').where(securityPredicate).count('* as count').first(),
-        db('global_department_activity_logs').distinct('dept_id')
+        db('global_department_activity_logs').where(excludeFeedbackSubmission).where(securityPredicate).count('* as count').first(),
+        db('global_department_activity_logs').where(excludeFeedbackSubmission).distinct('dept_id')
       ]);
 
       const total = Number(countRes?.count || 0);
       const allSecurity = Number(secCountRes?.count || 0);
-      const totalAllRes = await db('global_department_activity_logs').count('* as count').first();
+      const totalAllRes = await db('global_department_activity_logs').where(excludeFeedbackSubmission).count('* as count').first();
       const totalAll = Number(totalAllRes?.count || 0);
       const departments = Array.from(
         new Set((deptRows || []).map(r => r.dept_id).filter(Boolean))

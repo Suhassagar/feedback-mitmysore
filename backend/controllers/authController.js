@@ -3,6 +3,19 @@ const bcrypt = require('bcrypt');
 const { logActivity, logSecurityAlert } = require('../utils/logger');
 const { generateStudentToken } = require('../utils/studentToken');
 
+/**
+ * Record an explicit LOGOUT entry when an authenticated user starts a new
+ * login session without hitting /auth/logout first.
+ */
+const logReplacedSessionLogout = async (req, prevSession) => {
+  const { role, dept_id, username } = prevSession || {};
+  if (role === 'admin') {
+    await logActivity(req, 'ADMIN', 'LOGOUT', 'AUTH', `System Administrator (${username || 'admin'}) logged out (New Login Session Started)`, 'SUCCESS');
+  } else if (role === 'department' && dept_id) {
+    await logActivity(req, dept_id, 'LOGOUT', 'AUTH', `Department (${dept_id}) logged out (New Login Session Started)`, 'SUCCESS');
+  }
+};
+
 const adminLogin = async (req, res) => {
   let { username, password } = req.body;
   if (!username || !password) return res.json({ success: false, message: "Username and password required" });
@@ -14,11 +27,13 @@ const adminLogin = async (req, res) => {
     if (adminRows.length > 0) {
       const isMatch = await bcrypt.compare(password, adminRows[0].password);
       if (isMatch) { 
+        const prevSession = { ...(req.session || {}) };
         return req.session.regenerate(async (regenErr) => {
           if (regenErr) {
             console.error("Session regeneration error:", regenErr);
             return res.status(500).json({ success: false, message: "Session initialization error" });
           }
+          await logReplacedSessionLogout(req, prevSession);
           req.session.role = 'admin';
           req.session.username = username;
           req.session.name = 'Administrator';
@@ -57,11 +72,13 @@ const departmentLogin = async (req, res) => {
     }
     const isMatch = await bcrypt.compare(password, deptRows[0].password);
     if (isMatch) { 
+      const prevSession = { ...(req.session || {}) };
       return req.session.regenerate(async (regenErr) => {
         if (regenErr) {
           console.error("Session regeneration error:", regenErr);
           return res.status(500).json({ success: false, message: "Session initialization error" });
         }
+        await logReplacedSessionLogout(req, prevSession);
         req.session.role = 'department';
         req.session.dept_id = deptRows[0].dept_id;
         req.session.dept_name = deptRows[0].dept_name;

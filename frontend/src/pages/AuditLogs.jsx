@@ -149,7 +149,7 @@ export default function AuditLogs() {
   // Current server-paginated 15 rows
   const filteredLogs = logs;
 
-  const actionTypes = ["ALL", "LOGIN", "LOGOUT", "UPLOAD", "CREATE", "DELETE", "SUBMIT", "SECURITY"];
+  const actionTypes = ["ALL", "LOGIN", "LOGOUT", "UPLOAD", "CREATE", "UPDATE", "DELETE", "SECURITY"];
 
   return (
     <PageTransition>

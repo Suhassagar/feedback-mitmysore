@@ -130,6 +130,7 @@ const updateDepartmentLogo = async (req, res) => {
     }
 
     cacheService.del('departments:active'); // Invalidate department cache
+    await logActivity(req, dept_id, 'UPDATE', 'SETTINGS', 'Updated department logo');
 
     return res.json({
       success: true,
@@ -148,6 +149,9 @@ const addCourse = async (req, res) => {
   if (dept_id) dept_id = dept_id.toUpperCase();
   try {
     await db('global_course').insert({ course_code, course_name, sem, dept_id, is_active: true });
+    if (dept_id) {
+      await logActivity(req, dept_id, 'CREATE', 'COURSE', `Added subject ${course_code} - ${course_name} (Sem ${sem})`);
+    }
     res.json({ success: true, message: "Course added successfully" });
   } catch (err) {
     if (err.code === 'ER_DUP_ENTRY') {
@@ -227,7 +231,7 @@ const assignSubject = async (req, res) => {
   const dept_id = req.session?.dept_id || req.body?.dept_id;
   try {
     await db('global_assign').insert({ faculty_id, course_code, sem, section, dept_id });
-    if (req.session?.role === 'department') {
+    if (dept_id) {
       await logActivity(req, dept_id, 'CREATE', 'ASSIGNMENT', `Assigned ${course_code} (Sem ${sem}, Sec ${section}) to ${faculty_id}`);
     }
     res.json({ success: true, message: "Subject assigned successfully" });
@@ -281,6 +285,9 @@ const addNote = async (req, res) => {
   try {
     const encryptedText = encrypt(note_text);
     await db('global_faculty_notes').insert({ faculty_id, note_text: encryptedText, dept_id, sender_type });
+    if (sender_type === 'department' && dept_id) {
+      await logActivity(req, dept_id, 'CREATE', 'FACULTY', `Sent note to faculty ${faculty_id}`);
+    }
     res.json({ success: true, message: "Note added successfully" });
   } catch (err) {
     res.status(500).json({ error: "DB error" });
@@ -439,9 +446,7 @@ const bulkUploadStudents = async (req, res) => {
         .merge(['dept_id', 'role']);
     }
 
-    if (req.session?.role === 'department') {
-      await logActivity(req, cleanDeptId, 'UPLOAD', 'STUDENT', `Bulk uploaded/processed ${validStudentsMap.size} students`);
-    }
+    await logActivity(req, cleanDeptId, 'UPLOAD', 'STUDENT', `Bulk uploaded/processed ${validStudentsMap.size} students`);
 
     await trx.commit();
     res.json({ message: "Bulk upload successful", inserted: insertedCount });
@@ -492,6 +497,9 @@ const removeFacultyAssignment = async (req, res) => {
       q = q.andWhere('sem', Number(sem)).andWhereRaw('UPPER(TRIM(section)) = ?', [String(section).trim().toUpperCase()]);
     }
     await q.del();
+    if (dept_id) {
+      await logActivity(req, dept_id, 'DELETE', 'ASSIGNMENT', `Removed subject assignment ${course_code} from ${faculty_id}`);
+    }
     res.json({ success: true, message: "Assigned subject removed" });
   } catch (err) {
     console.error("Error removing faculty assignment:", err);
