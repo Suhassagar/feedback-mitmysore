@@ -97,10 +97,14 @@ export default function AdminSessionCenter() {
   // Real-Time WebSocket Listener: invalidate session cache and refresh visible page cleanly
   useEffect(() => {
     const socket = io(API_BASE_URL, { withCredentials: true });
-    socket.on("NEW_FEEDBACK_RECEIVED", () => {
+    const handleSessionRefresh = () => {
       invalidateCache("admin:sessions:");
       fetchSessions(true);
-    });
+    };
+    socket.on("NEW_FEEDBACK_RECEIVED", handleSessionRefresh);
+    socket.on("SESSION_STATUS_CHANGED", handleSessionRefresh);
+    socket.on("SESSION_CYCLE_ADVANCED", handleSessionRefresh);
+    socket.on("SESSION_CYCLE_REVERTED", handleSessionRefresh);
 
     return () => {
       socket.disconnect();

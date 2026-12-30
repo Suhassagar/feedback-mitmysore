@@ -6,6 +6,7 @@ import { Plus, Activity, Trash2, Mail, Download, X, Archive, RotateCcw, ShieldAl
 import { io } from "socket.io-client";
 import PageTransition from "../components/PageTransition";
 import { useSessions } from "../hooks/useSessions";
+import { invalidateCache } from "../services/queryCache";
 import useCopilotStore from "../store/useCopilotStore";
 import ConfirmModal from "../components/ui/ConfirmModal";
 import EmptyState from "../components/ui/EmptyState";
@@ -105,7 +106,7 @@ export default function ManageSessions() {
 
     socket.on("NEW_FEEDBACK_RECEIVED", (data) => {
       if (!data?.dept_id || data.dept_id.toUpperCase() === String(dept_id).toUpperCase()) {
-        loadSessions({ silent: true });
+        loadSessions({ silent: true, force: true });
       }
       if (trackSessionRef.current?.id && (!data?.session_id || data.session_id === trackSessionRef.current.id)) {
         handleTrackSession(trackSessionRef.current.id, trackSessionRef.current.cycle);
@@ -129,10 +130,10 @@ export default function ManageSessions() {
               )
             );
           } else {
-            loadSessions({ silent: true });
+            loadSessions({ silent: true, force: true });
           }
         } else {
-          loadSessions({ silent: true });
+          loadSessions({ silent: true, force: true });
         }
         if (activeTab === "archived") loadArchivedSessions();
       }
@@ -140,13 +141,33 @@ export default function ManageSessions() {
 
     socket.on("SESSION_CYCLE_ADVANCED", (data) => {
       if (!data?.dept_id || data.dept_id.toUpperCase() === String(dept_id).toUpperCase()) {
-        loadSessions({ silent: true });
+        if (data?.session_id && data?.new_cycle) {
+          setSessions((prev) =>
+            prev.map((item) =>
+              item.session_id === data.session_id
+                ? { ...item, current_cycle: data.new_cycle }
+                : item
+            )
+          );
+        }
+        invalidateCache(`sessions:${String(dept_id).toUpperCase()}`);
+        loadSessions({ silent: true, force: true });
       }
     });
 
     socket.on("SESSION_CYCLE_REVERTED", (data) => {
       if (!data?.dept_id || data.dept_id.toUpperCase() === String(dept_id).toUpperCase()) {
-        loadSessions({ silent: true });
+        if (data?.session_id && data?.to_cycle) {
+          setSessions((prev) =>
+            prev.map((item) =>
+              item.session_id === data.session_id
+                ? { ...item, current_cycle: data.to_cycle }
+                : item
+            )
+          );
+        }
+        invalidateCache(`sessions:${String(dept_id).toUpperCase()}`);
+        loadSessions({ silent: true, force: true });
       }
     });
 
@@ -190,7 +211,8 @@ export default function ManageSessions() {
       toast.success(`Session Created (${sessionTotalCycles} Cycles)`);
       setSessionId(""); setSem(""); setSection(""); setSessionTotalCycles(4);
       setFormErrors({});
-      loadSessions();
+      invalidateCache(`sessions:${String(dept_id).toUpperCase()}`);
+      loadSessions({ force: true });
     } catch (err) { 
       toast.error(err.response?.data?.error || "Error creating session"); 
     }
@@ -241,7 +263,8 @@ export default function ManageSessions() {
       await apiClient.patch(`/sessions/${sessionToDelete}/archive`, {}, { withCredentials: true });
       toast.success("Session archived. All ratings and scorecards are preserved.");
       setSessionToDelete(null);
-      loadSessions();
+      invalidateCache(`sessions:${String(dept_id).toUpperCase()}`);
+      loadSessions({ force: true });
       if (activeTab === "archived") loadArchivedSessions();
     } catch (err) { 
       toast.error(err.response?.data?.message || "Error archiving session"); 
@@ -257,7 +280,8 @@ export default function ManageSessions() {
       await apiClient.patch(`/sessions/${session_id}/restore`, {}, { withCredentials: true });
       toast.success("Session restored to Inactive status.");
       loadArchivedSessions();
-      loadSessions();
+      invalidateCache(`sessions:${String(dept_id).toUpperCase()}`);
+      loadSessions({ force: true });
     } catch (err) {
       toast.error(err.response?.data?.error || "Error restoring session");
     } finally {
@@ -340,13 +364,27 @@ export default function ManageSessions() {
 
   const handleAdvanceCycle = async () => {
     if (!sessionToAdvance) return;
+    const targetSessionId = sessionToAdvance.session_id;
+    const fallbackCycle = (sessionToAdvance.current_cycle || 1) + 1;
     try {
       setIsAdvancing(true);
-      const res = await apiClient.patch(`/sessions/${sessionToAdvance.session_id}/advance-cycle`, {}, { withCredentials: true });
-      toast.success(res.data.message || `Session advanced to Cycle ${(sessionToAdvance.current_cycle || 1) + 1}`);
+      const res = await apiClient.patch(`/sessions/${targetSessionId}/advance-cycle`, {}, { withCredentials: true });
+      const nextCycle = res.data?.current_cycle || fallbackCycle;
+      const totalCycles = res.data?.total_cycles || sessionToAdvance.total_cycles;
+      setSessions((prev) =>
+        prev.map((item) =>
+          item.session_id === targetSessionId
+            ? { ...item, current_cycle: nextCycle, total_cycles: totalCycles, completed_students: 0, completed_students_current_cycle: 0, turnout_pct: 0 }
+            : item
+        )
+      );
+      toast.success(res.data.message || `Session advanced to Cycle ${nextCycle}`);
       setSessionToAdvance(null);
       setAdvanceConfirmText("");
-      loadSessions();
+      const cleanDept = String(dept_id || "").toUpperCase();
+      invalidateCache(`sessions:${cleanDept}`);
+      invalidateCache(`analytics:${cleanDept}`);
+      loadSessions({ silent: true, force: true });
     } catch (err) {
       toast.error(err.response?.data?.error || "Failed to advance session cycle");
     } finally {
@@ -371,16 +409,28 @@ export default function ManageSessions() {
 
   const handleRevertCycle = async () => {
     if (!sessionToRevert) return;
+    const targetSessionId = sessionToRevert.session_id;
     try {
       setIsReverting(true);
-      const res = await apiClient.patch(`/sessions/${sessionToRevert.session_id}/revert-cycle`, {
+      const res = await apiClient.patch(`/sessions/${targetSessionId}/revert-cycle`, {
         reason: revertReason.trim() || undefined
       }, { withCredentials: true });
-      toast.success(res.data.message || `Session rolled back to Cycle ${res.data.current_cycle}`);
+      const prevCycle = res.data?.current_cycle || Math.max(1, (sessionToRevert.current_cycle || 1) - 1);
+      setSessions((prev) =>
+        prev.map((item) =>
+          item.session_id === targetSessionId
+            ? { ...item, current_cycle: prevCycle }
+            : item
+        )
+      );
+      toast.success(res.data.message || `Session rolled back to Cycle ${prevCycle}`);
       setSessionToRevert(null);
       setRevertPreview(null);
       setRevertReason("");
-      loadSessions();
+      const cleanDept = String(dept_id || "").toUpperCase();
+      invalidateCache(`sessions:${cleanDept}`);
+      invalidateCache(`analytics:${cleanDept}`);
+      loadSessions({ silent: true, force: true });
     } catch (err) {
       toast.error(err.response?.data?.error || "Failed to revert session cycle");
     } finally {

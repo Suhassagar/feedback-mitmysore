@@ -29,9 +29,9 @@ const dbOptions = {
     connectTimeout: 30000,
   },
   pool: { 
-    min: 2, 
-    max: 10,
-    acquireTimeoutMillis: 30000,
+    min: 0, 
+    max: 12,
+    acquireTimeoutMillis: 45000,
     idleTimeoutMillis: 15000,
     reapIntervalMillis: 1000,
     createRetryIntervalMillis: 200,
@@ -45,152 +45,166 @@ const dbOptions = {
 
 const db = knex(dbOptions);
 
-// Self-healing: Ensure required tables exist on boot
-db.schema.hasTable('express_sessions').then(exists => {
-  if (!exists) {
-    return db.schema.createTable('express_sessions', table => {
-      table.string('session_id', 128).primary();
-      table.integer('expires', 11).unsigned().notNullable();
-      table.text('data', 'mediumtext').nullable();
-      table.index(['expires'], 'idx_express_sessions_expires');
-    }).then(() => console.log('✅ Created missing express_sessions table in database'));
-  }
-}).catch(e => console.error('Auto-migration warning (express_sessions):', e.message));
-
-db.schema.hasTable('global_used_tokens').then(exists => {
-  if (!exists) {
-    return db.schema.createTable('global_used_tokens', table => {
-      table.string('token', 100).primary();
-      table.timestamp('created_at').defaultTo(db.fn.now());
-    }).then(() => console.log('✅ Created missing global_used_tokens table in database'));
-  }
-}).catch(e => console.error('Auto-migration warning:', e.message));
-
-db.schema.hasTable('global_submission_deadletter').then(exists => {
-  if (!exists) {
-    return db.schema.createTable('global_submission_deadletter', table => {
-      table.increments('id').primary();
-      table.string('dept_id', 50).notNullable();
-      table.string('session_id', 50).notNullable();
-      table.text('payload', 'longtext').notNullable();
-      table.text('error_message').nullable();
-      table.integer('retry_count').defaultTo(0);
-      table.string('status', 20).defaultTo('pending');
-      table.timestamp('created_at').defaultTo(db.fn.now());
-      table.timestamp('updated_at').defaultTo(db.fn.now());
-      table.index(['status', 'created_at'], 'idx_deadletter_status');
-      table.index(['session_id', 'dept_id'], 'idx_deadletter_session');
-    }).then(() => console.log('✅ Created missing global_submission_deadletter table in database'));
-  }
-}).catch(e => console.error('Auto-migration warning (global_submission_deadletter):', e.message));
-
-db.schema.hasTable('global_faculty_remarks').then(exists => {
-  if (!exists) {
-    return db.schema.createTable('global_faculty_remarks', table => {
-      table.increments('id').primary();
-      table.string('session_id', 50).notNullable();
-      table.string('dept_id', 50).notNullable();
-      table.string('faculty_id', 50).notNullable();
-      table.string('course_id', 50).notNullable();
-      table.text('remark_text').notNullable();
-      table.decimal('sentiment_score', 5, 2).nullable();
-      table.timestamp('created_at').defaultTo(db.fn.now());
-      table.index(['session_id', 'dept_id'], 'idx_fac_remarks_session');
-      table.index(['faculty_id', 'course_id'], 'idx_fac_remarks_faculty');
-    }).then(() => console.log('✅ Created missing global_faculty_remarks table in database'));
-  }
-}).catch(e => console.error('Auto-migration warning (global_faculty_remarks):', e.message));
-
-// Self-healing: Ensure performance composite indexes exist on boot
-db.schema.hasTable('global_section_remarks').then(exists => {
-  if (!exists) {
-    return db.schema.createTable('global_section_remarks', table => {
-      table.increments('id').primary();
-      table.string('session_id', 50).notNullable();
-      table.string('dept_id', 50).notNullable();
-      table.string('faculty_id', 50).notNullable();
-      table.string('course_id', 50).notNullable();
-      table.string('section_heading', 255).notNullable();
-      table.text('remark_text').notNullable();
-      table.timestamp('created_at').defaultTo(db.fn.now());
-      table.index(['faculty_id', 'course_id', 'section_heading'], 'idx_section_remarks_lookup');
-      table.index(['session_id', 'dept_id'], 'idx_section_remarks_session');
-    }).then(() => console.log('✅ Created missing global_section_remarks table in database'));
-  }
-}).catch(e => console.error('Auto-migration warning (global_section_remarks):', e.message));
-// Self-healing: Ensure global_department_activity_logs exists on boot
-db.schema.hasTable('global_department_activity_logs').then(exists => {
-  if (!exists) {
-    return db.schema.createTable('global_department_activity_logs', table => {
-      table.increments('log_id').primary();
-      table.string('dept_id', 50).notNullable();
-      table.string('action_type', 50).notNullable();
-      table.string('entity', 50).notNullable().defaultTo('SYSTEM');
-      table.text('description').notNullable();
-      table.string('ip_address', 100).nullable();
-      table.string('device_info', 255).nullable();
-      table.string('status', 20).defaultTo('SUCCESS');
-      table.timestamp('created_at').defaultTo(db.fn.now());
-      table.index(['dept_id', 'created_at'], 'idx_activity_dept_created');
-      table.index(['action_type'], 'idx_activity_action');
-    }).then(() => console.log('✅ Created missing global_department_activity_logs table in database'));
-  }
-}).catch(e => console.error('Auto-migration warning (global_department_activity_logs):', e.message));
-
-// Self-healing: Ensure global_faculty_scorecards exists on boot
-db.schema.hasTable('global_faculty_scorecards').then(async exists => {
-  if (!exists) {
-    await db.schema.createTable('global_faculty_scorecards', table => {
-      table.string('dept_id', 50).notNullable();
-      table.string('faculty_id', 50).notNullable();
-      table.string('course_id', 50).notNullable();
-      table.string('session_id', 50).notNullable();
-      
-      table.integer('total_score_sum').notNullable().defaultTo(0);
-      table.integer('ratings_count').notNullable().defaultTo(0);
-      table.integer('genuine_count').notNullable().defaultTo(0);
-      
-      table.integer('excellent_count').notNullable().defaultTo(0);
-      table.integer('good_count').notNullable().defaultTo(0);
-      table.integer('average_count').notNullable().defaultTo(0);
-      table.integer('poor_count').notNullable().defaultTo(0);
-      
-      table.primary(['dept_id', 'faculty_id', 'course_id', 'session_id']);
-      table.index(['session_id', 'dept_id'], 'idx_scorecards_session_dept');
-      table.index(['faculty_id'], 'idx_scorecards_faculty');
-    });
-    console.log('✅ Created missing global_faculty_scorecards table in database');
-
+// Self-healing: Sequentially ensure required core tables exist on boot (prevents startup pool saturation)
+async function ensureCoreTables() {
+  const runTableCheck = async (label, fn) => {
     try {
-      const feedbackExists = await db.schema.hasTable('global_student_feedback');
-      if (feedbackExists) {
-        await db.raw(`
-          INSERT IGNORE INTO global_faculty_scorecards (
-            dept_id, faculty_id, course_id, session_id, 
-            total_score_sum, ratings_count, genuine_count, 
-            excellent_count, good_count, average_count, poor_count
-          )
-          SELECT 
-            dept_id, 
-            faculty_id, 
-            course_id, 
-            session_id, 
-            SUM(CASE WHEN is_genuine = 1 THEN rating ELSE 0 END) as total_score_sum, 
-            COUNT(rating) as ratings_count, 
-            SUM(CASE WHEN is_genuine = 1 THEN 1 ELSE 0 END) as genuine_count, 
-            SUM(CASE WHEN is_genuine = 1 AND rating >= 4.5 THEN 1 ELSE 0 END) as excellent_count, 
-            SUM(CASE WHEN is_genuine = 1 AND rating >= 3.5 AND rating < 4.5 THEN 1 ELSE 0 END) as good_count, 
-            SUM(CASE WHEN is_genuine = 1 AND rating >= 2.5 AND rating < 3.5 THEN 1 ELSE 0 END) as average_count, 
-            SUM(CASE WHEN is_genuine = 1 AND rating < 2.5 THEN 1 ELSE 0 END) as poor_count
-          FROM global_student_feedback
-          GROUP BY dept_id, faculty_id, course_id, session_id
-        `);
-      }
-    } catch (backfillErr) {
-      console.warn('Scorecard backfill warning:', backfillErr.message);
+      await fn();
+    } catch (e) {
+      console.error(`Auto-migration warning (${label}):`, e.message);
     }
-  }
-}).catch(e => console.error('Auto-migration warning (global_faculty_scorecards):', e.message));
+  };
+
+  await runTableCheck('express_sessions', async () => {
+    if (!(await db.schema.hasTable('express_sessions'))) {
+      await db.schema.createTable('express_sessions', table => {
+        table.string('session_id', 128).primary();
+        table.integer('expires', 11).unsigned().notNullable();
+        table.text('data', 'mediumtext').nullable();
+        table.index(['expires'], 'idx_express_sessions_expires');
+      });
+      console.log('✅ Created missing express_sessions table in database');
+    }
+  });
+
+  await runTableCheck('global_used_tokens', async () => {
+    if (!(await db.schema.hasTable('global_used_tokens'))) {
+      await db.schema.createTable('global_used_tokens', table => {
+        table.string('token', 100).primary();
+        table.timestamp('created_at').defaultTo(db.fn.now());
+      });
+      console.log('✅ Created missing global_used_tokens table in database');
+    }
+  });
+
+  await runTableCheck('global_submission_deadletter', async () => {
+    if (!(await db.schema.hasTable('global_submission_deadletter'))) {
+      await db.schema.createTable('global_submission_deadletter', table => {
+        table.increments('id').primary();
+        table.string('dept_id', 50).notNullable();
+        table.string('session_id', 50).notNullable();
+        table.text('payload', 'longtext').notNullable();
+        table.text('error_message').nullable();
+        table.integer('retry_count').defaultTo(0);
+        table.string('status', 20).defaultTo('pending');
+        table.timestamp('created_at').defaultTo(db.fn.now());
+        table.timestamp('updated_at').defaultTo(db.fn.now());
+        table.index(['status', 'created_at'], 'idx_deadletter_status');
+        table.index(['session_id', 'dept_id'], 'idx_deadletter_session');
+      });
+      console.log('✅ Created missing global_submission_deadletter table in database');
+    }
+  });
+
+  await runTableCheck('global_faculty_remarks', async () => {
+    if (!(await db.schema.hasTable('global_faculty_remarks'))) {
+      await db.schema.createTable('global_faculty_remarks', table => {
+        table.increments('id').primary();
+        table.string('session_id', 50).notNullable();
+        table.string('dept_id', 50).notNullable();
+        table.string('faculty_id', 50).notNullable();
+        table.string('course_id', 50).notNullable();
+        table.text('remark_text').notNullable();
+        table.decimal('sentiment_score', 5, 2).nullable();
+        table.timestamp('created_at').defaultTo(db.fn.now());
+        table.index(['session_id', 'dept_id'], 'idx_fac_remarks_session');
+        table.index(['faculty_id', 'course_id'], 'idx_fac_remarks_faculty');
+      });
+      console.log('✅ Created missing global_faculty_remarks table in database');
+    }
+  });
+
+  await runTableCheck('global_section_remarks', async () => {
+    if (!(await db.schema.hasTable('global_section_remarks'))) {
+      await db.schema.createTable('global_section_remarks', table => {
+        table.increments('id').primary();
+        table.string('session_id', 50).notNullable();
+        table.string('dept_id', 50).notNullable();
+        table.string('faculty_id', 50).notNullable();
+        table.string('course_id', 50).notNullable();
+        table.string('section_heading', 255).notNullable();
+        table.text('remark_text').notNullable();
+        table.timestamp('created_at').defaultTo(db.fn.now());
+        table.index(['faculty_id', 'course_id', 'section_heading'], 'idx_section_remarks_lookup');
+        table.index(['session_id', 'dept_id'], 'idx_section_remarks_session');
+      });
+      console.log('✅ Created missing global_section_remarks table in database');
+    }
+  });
+
+  await runTableCheck('global_department_activity_logs', async () => {
+    if (!(await db.schema.hasTable('global_department_activity_logs'))) {
+      await db.schema.createTable('global_department_activity_logs', table => {
+        table.increments('log_id').primary();
+        table.string('dept_id', 50).notNullable();
+        table.string('action_type', 50).notNullable();
+        table.string('entity', 50).notNullable().defaultTo('SYSTEM');
+        table.text('description').notNullable();
+        table.string('ip_address', 100).nullable();
+        table.string('device_info', 255).nullable();
+        table.string('status', 20).defaultTo('SUCCESS');
+        table.timestamp('created_at').defaultTo(db.fn.now());
+        table.index(['dept_id', 'created_at'], 'idx_activity_dept_created');
+        table.index(['action_type'], 'idx_activity_action');
+      });
+      console.log('✅ Created missing global_department_activity_logs table in database');
+    }
+  });
+
+  await runTableCheck('global_faculty_scorecards', async () => {
+    if (!(await db.schema.hasTable('global_faculty_scorecards'))) {
+      await db.schema.createTable('global_faculty_scorecards', table => {
+        table.string('dept_id', 50).notNullable();
+        table.string('faculty_id', 50).notNullable();
+        table.string('course_id', 50).notNullable();
+        table.string('session_id', 50).notNullable();
+        
+        table.integer('total_score_sum').notNullable().defaultTo(0);
+        table.integer('ratings_count').notNullable().defaultTo(0);
+        table.integer('genuine_count').notNullable().defaultTo(0);
+        
+        table.integer('excellent_count').notNullable().defaultTo(0);
+        table.integer('good_count').notNullable().defaultTo(0);
+        table.integer('average_count').notNullable().defaultTo(0);
+        table.integer('poor_count').notNullable().defaultTo(0);
+        
+        table.primary(['dept_id', 'faculty_id', 'course_id', 'session_id']);
+        table.index(['session_id', 'dept_id'], 'idx_scorecards_session_dept');
+        table.index(['faculty_id'], 'idx_scorecards_faculty');
+      });
+      console.log('✅ Created missing global_faculty_scorecards table in database');
+
+      try {
+        const feedbackExists = await db.schema.hasTable('global_student_feedback');
+        if (feedbackExists) {
+          await db.raw(`
+            INSERT IGNORE INTO global_faculty_scorecards (
+              dept_id, faculty_id, course_id, session_id, 
+              total_score_sum, ratings_count, genuine_count, 
+              excellent_count, good_count, average_count, poor_count
+            )
+            SELECT 
+              dept_id, 
+              faculty_id, 
+              course_id, 
+              session_id, 
+              SUM(CASE WHEN is_genuine = 1 THEN rating ELSE 0 END) as total_score_sum, 
+              COUNT(rating) as ratings_count, 
+              SUM(CASE WHEN is_genuine = 1 THEN 1 ELSE 0 END) as genuine_count, 
+              SUM(CASE WHEN is_genuine = 1 AND rating >= 4.5 THEN 1 ELSE 0 END) as excellent_count, 
+              SUM(CASE WHEN is_genuine = 1 AND rating >= 3.5 AND rating < 4.5 THEN 1 ELSE 0 END) as good_count, 
+              SUM(CASE WHEN is_genuine = 1 AND rating >= 2.5 AND rating < 3.5 THEN 1 ELSE 0 END) as average_count, 
+              SUM(CASE WHEN is_genuine = 1 AND rating < 2.5 THEN 1 ELSE 0 END) as poor_count
+            FROM global_student_feedback
+            GROUP BY dept_id, faculty_id, course_id, session_id
+          `);
+        }
+      } catch (backfillErr) {
+        console.warn('Scorecard backfill warning:', backfillErr.message);
+      }
+    }
+  });
+}
 
 const safeAddIndex = async (tableName, indexName, columnsSql) => {
   try {
@@ -216,6 +230,8 @@ const safeAddUniqueIndex = async (tableName, indexName, columnsSql) => {
 
 async function ensurePerformanceIndexes() {
   try {
+    await db.raw('SELECT 1');
+    await ensureCoreTables();
     const feedbackExists = await db.schema.hasTable('global_student_feedback');
     if (feedbackExists) {
       await db.schema.hasColumn('global_student_feedback', 'is_genuine').then(async exists => {
@@ -699,8 +715,10 @@ async function ensurePerformanceIndexes() {
     } catch (backfillErr) {
       console.warn('[Tracking Backfill] Notice:', backfillErr.message);
     }
+    return { ok: true };
   } catch (err) {
     console.error('ensurePerformanceIndexes error:', err.message);
+    return { ok: false, error: err.message };
   }
 }
 const ensureReady = ensurePerformanceIndexes();
