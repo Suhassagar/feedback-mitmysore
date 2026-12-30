@@ -448,10 +448,16 @@ const getQuestions = async (req, res) => {
 const getStudentQuestions = async (req, res) => {
   const { session_id } = req.params;
   const cacheKey = `questions:session:${session_id}`;
+  const metaCacheKey = `questions:session:meta:${session_id}`;
 
   // 1. Check in-memory cache
   const cached = cacheService.get(cacheKey);
   if (cached) {
+    const cachedMeta = cacheService.get(metaCacheKey);
+    if (cachedMeta) {
+      res.setHeader('X-Session-Cycle', cachedMeta.current_cycle || 1);
+      res.setHeader('X-Session-Total-Cycles', cachedMeta.total_cycles || 4);
+    }
     res.setHeader('X-Cache-Status', 'HIT');
     return res.json(cached);
   }
@@ -470,10 +476,13 @@ const getStudentQuestions = async (req, res) => {
       .orderBy(['question_heading', 'question_id']);
 
     // Store in RAM for 10 minutes (600 seconds)
+    const currentCycle = session.current_cycle || 1;
+    const totalCycles = session.total_cycles || 4;
     cacheService.set(cacheKey, rows, 600);
+    cacheService.set(metaCacheKey, { current_cycle: currentCycle, total_cycles: totalCycles }, 600);
     res.setHeader('X-Cache-Status', 'MISS');
-    res.setHeader('X-Session-Cycle', session.current_cycle || 1);
-    res.setHeader('X-Session-Total-Cycles', session.total_cycles || 4);
+    res.setHeader('X-Session-Cycle', currentCycle);
+    res.setHeader('X-Session-Total-Cycles', totalCycles);
     res.json(rows);
   } catch (err) {
     console.error("Error fetching student questions:", err);
@@ -709,7 +718,9 @@ const getFeedbackTiming = async (req, res) => {
       session_id,
       dept_id: session.dept_id,
       min_time_sec,
-      is_timer_enabled: min_time_sec > 0
+      is_timer_enabled: min_time_sec > 0,
+      current_cycle: session.current_cycle || 1,
+      total_cycles: session.total_cycles || 4
     });
   } catch (err) {
     console.error("Error fetching feedback timing:", err);

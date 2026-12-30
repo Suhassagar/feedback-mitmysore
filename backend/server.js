@@ -81,6 +81,7 @@ app.use(
       return callback(null, false);
     },
     methods: ["POST", "GET", "PUT", "DELETE", "PATCH", "OPTIONS"],
+    exposedHeaders: ["X-Session-Cycle", "X-Session-Total-Cycles", "X-Cache-Status"],
     credentials: true, // allow cookies
     optionsSuccessStatus: 200,
   })
@@ -164,7 +165,7 @@ const sessionPool = mysql.createPool({
     ca: process.env.DB_CA_CERT || undefined
   } : undefined,
   waitForConnections: true,
-  connectionLimit: 10,
+  connectionLimit: 5,
   queueLimit: 0,
   enableKeepAlive: true,
   keepAliveInitialDelay: 10000,

@@ -275,7 +275,24 @@ export default function FeedbackForm() {
 
     socket.on("SESSION_CYCLE_ADVANCED", (data) => {
       if (data?.session_id === session_id) {
+        if (data?.new_cycle) {
+          setCurrentCycle(data.new_cycle);
+          sessionStorage.setItem('session_current_cycle', data.new_cycle);
+        }
         toast("The evaluation cycle for this session has been advanced by the department. Refreshing form...", { icon: "ℹ️" });
+        setTimeout(() => {
+          window.location.reload();
+        }, 1200);
+      }
+    });
+
+    socket.on("SESSION_CYCLE_REVERTED", (data) => {
+      if (data?.session_id === session_id) {
+        if (data?.to_cycle) {
+          setCurrentCycle(data.to_cycle);
+          sessionStorage.setItem('session_current_cycle', data.to_cycle);
+        }
+        toast("The evaluation cycle for this session has been rolled back by the department. Refreshing form...", { icon: "ℹ️" });
         setTimeout(() => {
           window.location.reload();
         }, 1200);
@@ -304,7 +321,9 @@ export default function FeedbackForm() {
           apiClient.post('/feedback/consent', { session_id }).catch(() => {});
         }
 
-        // Fetch dynamic submission timer configured by department
+        // Fetch dynamic submission timer and live cycle state configured by department
+        let timingCycle = null;
+        let timingTotalCycles = null;
         try {
           const timingRes = await apiClient.get(`/feedback/timing/${session_id}`);
           if (timingRes.data && typeof timingRes.data.min_time_sec === 'number') {
@@ -319,6 +338,8 @@ export default function FeedbackForm() {
               setTimeLeft(Math.max(0, configuredSec - elapsed));
             }
           }
+          if (timingRes.data?.current_cycle) timingCycle = parseInt(timingRes.data.current_cycle, 10);
+          if (timingRes.data?.total_cycles) timingTotalCycles = parseInt(timingRes.data.total_cycles, 10);
         } catch {
           // Graceful fallback to default
         }
@@ -331,13 +352,15 @@ export default function FeedbackForm() {
 
         const cycleFromHeader = parseInt(facRes.headers?.['x-session-cycle'] || qRes.headers?.['x-session-cycle'], 10);
         const totalCyclesFromHeader = parseInt(facRes.headers?.['x-session-total-cycles'] || qRes.headers?.['x-session-total-cycles'], 10);
-        if (cycleFromHeader) {
-          setCurrentCycle(cycleFromHeader);
-          sessionStorage.setItem('session_current_cycle', cycleFromHeader);
+        const resolvedCycle = timingCycle || cycleFromHeader;
+        const resolvedTotalCycles = timingTotalCycles || totalCyclesFromHeader;
+        if (resolvedCycle) {
+          setCurrentCycle(resolvedCycle);
+          sessionStorage.setItem('session_current_cycle', resolvedCycle);
         }
-        if (totalCyclesFromHeader) {
-          setTotalCycles(totalCyclesFromHeader);
-          sessionStorage.setItem('session_total_cycles', totalCyclesFromHeader);
+        if (resolvedTotalCycles) {
+          setTotalCycles(resolvedTotalCycles);
+          sessionStorage.setItem('session_total_cycles', resolvedTotalCycles);
         }
         
         const studentUsn = location.state?.usn || sessionStorage.getItem('student_usn') || '';

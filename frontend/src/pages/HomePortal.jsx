@@ -217,7 +217,7 @@ export default function HomePortal() {
 
         <div className="home-footer" style={{ marginTop: "16px", display: "inline-flex", alignItems: "center", gap: "6px" }}>
           <Headphones size={15} style={{ color: "var(--text-secondary)" }} />
-          <span>Need help? <a href="mailto:admin@mitmysore.in" style={{ color: "var(--primary)", textDecoration: "none" }}>Contact System Administrator</a></span>
+          <span>Need help? <a href="mailto:feedback.mitmysore@gmail.com" style={{ color: "var(--primary)", textDecoration: "none" }}>Contact System Administrator</a></span>
           <span style={{ margin: "0 10px", color: "var(--border-color)" }}>|</span>
           <span onClick={() => setShowRegPopup(true)} style={{ color: "var(--primary)", cursor: "pointer", fontWeight: 500 }}>
             New Faculty Registration

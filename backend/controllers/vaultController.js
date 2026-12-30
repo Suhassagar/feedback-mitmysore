@@ -53,6 +53,10 @@ function parseBootstrapOperators() {
  */
 async function ensureVaultOperatorsTable() {
   try {
+    if (db.ensureReady) {
+      const bootStatus = await db.ensureReady.catch(() => ({ ok: false }));
+      if (bootStatus && bootStatus.ok === false) return;
+    }
     const hasTable = await db.schema.hasTable('system_vault_operators');
     if (!hasTable) {
       await db.schema.createTable('system_vault_operators', (table) => {
@@ -94,8 +98,8 @@ async function ensureVaultOperatorsTable() {
   }
 }
 
-// Auto-run on module load
-ensureVaultOperatorsTable();
+// Auto-run on module load after db.ensureReady settles
+const vaultInitPromise = ensureVaultOperatorsTable();
 
 /**
  * Generate an ephemeral, HMAC-SHA256 signed bearer token (30 min lifetime)
@@ -146,6 +150,7 @@ function safeCompare(a, b) {
  * POST /vault/auth - Triple-Factor Authenticate: Master Key + Username + Personal Password
  */
 const authenticateVault = async (req, res) => {
+  await vaultInitPromise;
   const { masterKey, username, password } = req.body;
 
   if (!masterKey || !username || !password) {
