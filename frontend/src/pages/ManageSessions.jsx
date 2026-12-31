@@ -2,7 +2,7 @@ import { useState, useEffect, useRef } from "react";
 import apiClient, { API_BASE_URL } from "../services/apiClient";
 import { useParams } from "react-router-dom";
 import { toast } from "react-hot-toast";
-import { Plus, Activity, Trash2, Mail, Download, X, Archive, RotateCcw, ShieldAlert, FastForward, Layers, FileText, FileSpreadsheet, Search } from "lucide-react";
+import { Plus, Activity, Trash2, Download, X, Archive, RotateCcw, ShieldAlert, Layers, FileText, FileSpreadsheet, Search } from "lucide-react";
 import { io } from "socket.io-client";
 import PageTransition from "../components/PageTransition";
 import { useSessions } from "../hooks/useSessions";
@@ -11,6 +11,8 @@ import useCopilotStore from "../store/useCopilotStore";
 import ConfirmModal from "../components/ui/ConfirmModal";
 import EmptyState from "../components/ui/EmptyState";
 import SessionExportModal from "../components/SessionExportModal";
+import CycleStepper from "../components/ui/CycleStepper";
+import SessionActionsMenu from "../components/ui/SessionActionsMenu";
 import { generateStudentTrackingPdf } from "../utils/reportPdfEngine";
 import { exportStudentTrackingExcel } from "../utils/reportExcelEngine";
 import { getCycleName } from "../utils/cycleLabels";
@@ -26,6 +28,7 @@ export default function ManageSessions() {
   // Tabs: "active" | "archived"
   const [activeTab, setActiveTab] = useState("active");
   const [archivedSessions, setArchivedSessions] = useState([]);
+  const [archivedLoaded, setArchivedLoaded] = useState(false);
   const [loadingArchived, setLoadingArchived] = useState(false);
 
   // Local state for session management
@@ -85,7 +88,8 @@ export default function ManageSessions() {
       setLoadingArchived(true);
       const res = await apiClient.get('/sessions/archived', { withCredentials: true });
       setArchivedSessions(res.data || []);
-    } catch (err) {
+      setArchivedLoaded(true);
+    } catch {
       toast.error("Failed to load archived sessions");
     } finally {
       setLoadingArchived(false);
@@ -330,7 +334,7 @@ export default function ManageSessions() {
       setTrackViewingCycle(viewC);
       setTrackTotalCycles(totC);
       trackSessionRef.current = { id: session_id, cycle: viewC };
-    } catch(err) {
+    } catch {
       toast.error("Error tracking session");
     } finally {
       setIsTrackingLoading(false);
@@ -609,7 +613,7 @@ export default function ManageSessions() {
             }}
             onClick={() => setActiveTab('archived')}
           >
-            <Archive size={14} /> Archived Repository ({archivedSessions.length})
+            <Archive size={14} /> Archived Repository{archivedLoaded ? ` (${archivedSessions.length})` : ""}
           </button>
         </div>
 
@@ -777,26 +781,12 @@ export default function ManageSessions() {
                                   Sem {s.sem} | Sec {s.section}
                                 </td>
                                 <td style={{ padding: "12px 8px", whiteSpace: "nowrap" }}>
-                                  <div style={{ display: "flex", flexDirection: "column", gap: "2px" }}>
-                                    <span style={{ 
-                                      display: "inline-flex",
-                                      alignItems: "center",
-                                      gap: "4px",
-                                      fontSize: "11px",
-                                      fontWeight: "700",
-                                      color: "#1D4ED8",
-                                      background: "#EFF6FF",
-                                      padding: "2px 8px",
-                                      borderRadius: "10px",
-                                      border: "1px solid #BFDBFE",
-                                      width: "fit-content"
-                                    }}>
-                                      <Layers size={11} /> Cycle {s.current_cycle || 1} / {totalCycles}
-                                    </span>
-                                    <span style={{ fontSize: "10.5px", color: "var(--text-secondary)", fontWeight: "500", paddingLeft: "2px" }}>
-                                      {getCycleName(s.current_cycle || 1, totalCycles)}
-                                    </span>
-                                  </div>
+                                  <CycleStepper
+                                    session={s}
+                                    currentCycle={currentCycle}
+                                    totalCycles={totalCycles}
+                                    isActive={isActive}
+                                  />
                                 </td>
                                 <td style={{ padding: "12px 8px", whiteSpace: "nowrap" }}>
                                   {/* Modern iOS-style Compact Toggle Switch */}
@@ -874,129 +864,17 @@ export default function ManageSessions() {
                                   </div>
                                 </td>
                                 <td style={{ padding: "12px 8px", paddingRight: "16px", textAlign: "right", whiteSpace: "nowrap" }}>
-                                  {/* All action buttons strictly aligned side by side */}
-                                  <div style={{ display: "inline-flex", alignItems: "center", gap: "5px", justifyContent: "flex-end", flexWrap: "nowrap", whiteSpace: "nowrap" }}>
-                                    {/* Next Cycle button: active blue when active, disabled color when inactive or completed */}
-                                    <button
-                                      className={canAdvance ? "btn hoverable" : "btn"}
-                                      disabled={!canAdvance}
-                                      onClick={() => canAdvance && handleOpenAdvanceModal(s)}
-                                      style={{
-                                        height: "31px",
-                                        padding: "0 9px",
-                                        fontSize: "12px",
-                                        borderRadius: "6px",
-                                        border: canAdvance ? "1px solid #93C5FD" : "1px solid #E2E8F0",
-                                        background: canAdvance ? "#EFF6FF" : "#F8FAFC",
-                                        color: canAdvance ? "#1D4ED8" : "#94A3B8",
-                                        display: "inline-flex",
-                                        alignItems: "center",
-                                        gap: "4px",
-                                        fontWeight: "600",
-                                        cursor: canAdvance ? "pointer" : "not-allowed",
-                                        opacity: canAdvance ? 1 : 0.65,
-                                        transition: "all 0.2s ease",
-                                        whiteSpace: "nowrap",
-                                        flexShrink: 0
-                                      }}
-                                      title={
-                                        !isActive 
-                                          ? "Session is inactive. Activate session to advance evaluation cycle." 
-                                          : hasMaxCycles 
-                                            ? `Maximum cycles (${totalCycles}) reached` 
-                                            : `Advance to Cycle ${currentCycle + 1} (${getCycleName(currentCycle + 1, totalCycles)})`
-                                      }
-                                    >
-                                      <FastForward size={13} color={canAdvance ? "#1D4ED8" : "#94A3B8"} /> Next Cycle
-                                    </button>
-                                    {/* Revert Cycle button: active orange when active & currentCycle > 1 */}
-                                    {currentCycle > 1 && (
-                                      <button
-                                        className={canRevert ? "btn hoverable" : "btn"}
-                                        disabled={!canRevert}
-                                        onClick={() => canRevert && handleOpenRevertModal(s)}
-                                        style={{
-                                          height: "31px",
-                                          padding: "0 9px",
-                                          fontSize: "12px",
-                                          borderRadius: "6px",
-                                          border: canRevert ? "1px solid #FED7AA" : "1px solid #E2E8F0",
-                                          background: canRevert ? "#FFF7ED" : "#F8FAFC",
-                                          color: canRevert ? "#C2410C" : "#94A3B8",
-                                          display: "inline-flex",
-                                          alignItems: "center",
-                                          gap: "4px",
-                                          fontWeight: "600",
-                                          cursor: canRevert ? "pointer" : "not-allowed",
-                                          opacity: canRevert ? 1 : 0.65,
-                                          transition: "all 0.2s ease",
-                                          whiteSpace: "nowrap",
-                                          flexShrink: 0
-                                        }}
-                                        title={
-                                          !isActive
-                                            ? "Session is inactive. Activate session to revert evaluation cycle."
-                                            : `Revert back to Cycle ${currentCycle - 1} (${getCycleName(currentCycle - 1, totalCycles)})`
-                                        }
-                                      >
-                                        <RotateCcw size={12} color={canRevert ? "#C2410C" : "#94A3B8"} /> Revert
-                                      </button>
-                                    )}
-                                    <button
-                                      className="btn hoverable"
-                                      style={{
-                                        height: "31px",
-                                        padding: "0 9px",
-                                        fontSize: "12px",
-                                        borderRadius: "6px",
-                                        border: "1px solid var(--border-color)",
-                                        background: "#ffffff",
-                                        color: "#2563EB",
-                                        display: "inline-flex",
-                                        alignItems: "center",
-                                        gap: "4px",
-                                        fontWeight: "600",
-                                        whiteSpace: "nowrap",
-                                        flexShrink: 0
-                                      }}
-                                      onClick={() => setExportSessionId(s.session_id)}
-                                      title="Export Session Feedback Report"
-                                    >
-                                      <Download size={13} /> Report
-                                    </button>
-                                    <button 
-                                      className="btn hoverable" 
-                                      style={{ 
-                                        height: "31px", 
-                                        padding: "0 9px", 
-                                        fontSize: "12px", 
-                                        borderRadius: "6px", 
-                                        border: "1px solid var(--border-color)", 
-                                        background: "#ffffff", 
-                                        color: "var(--primary)", 
-                                        display: "inline-flex", 
-                                        alignItems: "center", 
-                                        gap: "4px",
-                                        fontWeight: "600",
-                                        whiteSpace: "nowrap",
-                                        flexShrink: 0
-                                      }} 
-                                      onClick={() => handleNotifyStudents(s.session_id)} 
-                                      disabled={notifying === s.session_id}
-                                      title="Notify students via Email"
-                                    >
-                                      <Mail size={13} /> {notifying === s.session_id ? 'Sending...' : 'Email'}
-                                    </button>
+                                  <div style={{ display: "inline-flex", alignItems: "center", gap: "6px", justifyContent: "flex-end", flexWrap: "nowrap", whiteSpace: "nowrap" }}>
                                     <button 
                                       className="btn btn-track hoverable" 
                                       style={{ 
                                         height: "31px", 
-                                        padding: "0 9px", 
+                                        padding: "0 11px", 
                                         fontSize: "12px", 
                                         borderRadius: "6px",
                                         display: "inline-flex",
                                         alignItems: "center",
-                                        gap: "4px",
+                                        gap: "5px",
                                         fontWeight: "600",
                                         whiteSpace: "nowrap",
                                         flexShrink: 0
@@ -1006,30 +884,42 @@ export default function ManageSessions() {
                                     >
                                       <Activity size={13} /> Track
                                     </button>
-                                    {/* Safe Soft-Delete: Moves to Archive with Zero Data Loss */}
-                                    <button 
-                                      className="btn hoverable" 
-                                      style={{ 
-                                        height: "31px", 
-                                        padding: "0 9px", 
-                                        fontSize: "12px", 
-                                        borderRadius: "6px", 
-                                        border: "1px solid #FCD34D", 
-                                        background: "#FFFBEB", 
-                                        color: "#B45309", 
-                                        display: "inline-flex", 
-                                        alignItems: "center", 
-                                        gap: "4px",
+                                    <button
+                                      className="btn hoverable"
+                                      style={{
+                                        height: "31px",
+                                        padding: "0 11px",
+                                        fontSize: "12px",
+                                        borderRadius: "6px",
+                                        border: "1px solid var(--border-color)",
+                                        background: "#ffffff",
+                                        color: "#2563EB",
+                                        display: "inline-flex",
+                                        alignItems: "center",
+                                        gap: "5px",
                                         fontWeight: "600",
                                         whiteSpace: "nowrap",
                                         flexShrink: 0
-                                      }} 
-                                      onClick={() => setSessionToDelete(s.session_id)} 
-                                      aria-label="Archive Session"
-                                      title="Archive session: Safely moves session to Archive repository with 100% data preservation."
+                                      }}
+                                      onClick={() => setExportSessionId(s.session_id)}
+                                      title="Export Session Feedback Report"
                                     >
-                                      <Archive size={13} /> Archive
+                                      <Download size={13} /> Report
                                     </button>
+                                    <SessionActionsMenu
+                                      session={s}
+                                      isActive={isActive}
+                                      currentCycle={currentCycle}
+                                      totalCycles={totalCycles}
+                                      canAdvance={canAdvance}
+                                      canRevert={canRevert}
+                                      hasMaxCycles={hasMaxCycles}
+                                      isNotifying={notifying === s.session_id}
+                                      onAdvance={() => handleOpenAdvanceModal(s)}
+                                      onRevert={() => handleOpenRevertModal(s)}
+                                      onNotify={() => handleNotifyStudents(s.session_id)}
+                                      onArchive={() => setSessionToDelete(s.session_id)}
+                                    />
                                   </div>
                                 </td>
                               </tr>
@@ -1115,22 +1005,14 @@ export default function ManageSessions() {
                           </div>
                         </div>
 
-                        {/* Mobile Cycle Badge */}
-                        <div style={{ display: "flex", alignItems: "center", gap: "6px" }}>
-                          <span style={{ 
-                            display: "inline-flex",
-                            alignItems: "center",
-                            gap: "4px",
-                            fontSize: "11px", 
-                            fontWeight: "700", 
-                            color: "#1D4ED8", 
-                            background: "#EFF6FF", 
-                            padding: "2px 8px", 
-                            borderRadius: "10px", 
-                            border: "1px solid #BFDBFE" 
-                          }}>
-                            <Layers size={11} /> Cycle {s.current_cycle || 1}/{totalCycles} • {getCycleName(s.current_cycle || 1, totalCycles)}
-                          </span>
+                        {/* Mobile Cycle Stepper */}
+                        <div style={{ display: "flex", alignItems: "center" }}>
+                          <CycleStepper
+                            session={s}
+                            currentCycle={currentCycle}
+                            totalCycles={totalCycles}
+                            isActive={isActive}
+                          />
                         </div>
 
                         {/* Turnout Progress Bar in Mobile */}
@@ -1158,79 +1040,32 @@ export default function ManageSessions() {
                           </div>
                         </div>
 
-                        <div style={{ display: "flex", gap: "6px", width: "100%", marginTop: "2px" }}>
-                          <button
-                            className={canAdvance ? "btn hoverable" : "btn"}
-                            disabled={!canAdvance}
-                            onClick={() => canAdvance && handleOpenAdvanceModal(s)}
-                            style={{
+                        <div style={{ display: "flex", gap: "8px", paddingTop: "10px", borderTop: "1px solid var(--border-color)", alignItems: "center" }}>
+                          <button 
+                            className="btn btn-track hoverable" 
+                            style={{ 
                               flex: 1,
-                              height: "34px",
-                              fontSize: "12px",
-                              borderRadius: "8px",
-                              border: canAdvance ? "1px solid #93C5FD" : "1px solid #E2E8F0",
-                              background: canAdvance ? "#EFF6FF" : "#F8FAFC",
-                              color: canAdvance ? "#1D4ED8" : "#94A3B8",
-                              display: "flex",
-                              alignItems: "center",
-                              justifyContent: "center",
-                              gap: "6px",
-                              fontWeight: "600",
-                              cursor: canAdvance ? "pointer" : "not-allowed",
-                              opacity: canAdvance ? 1 : 0.65
-                            }}
-                            title={
-                              !isActive 
-                                ? "Activate session to advance evaluation cycle" 
-                                : hasMaxCycles 
-                                  ? `Maximum cycles (${totalCycles}) reached` 
-                                  : `Advance to Cycle ${currentCycle + 1}`
-                            }
+                              height: "36px", 
+                              padding: "0 10px", 
+                              fontSize: "12.5px", 
+                              borderRadius: "8px", 
+                              display: "flex", 
+                              alignItems: "center", 
+                              justifyContent: "center", 
+                              gap: "5px",
+                              fontWeight: "600"
+                            }} 
+                            onClick={() => handleTrackSession(s.session_id)}
                           >
-                            <FastForward size={14} color={canAdvance ? "#1D4ED8" : "#94A3B8"} /> 
-                            {hasMaxCycles ? `Max Cycles` : `Advance (C${currentCycle + 1})`}
+                            <Activity size={14} /> Track
                           </button>
-
-                          {currentCycle > 1 && (
-                            <button
-                              className={canRevert ? "btn hoverable" : "btn"}
-                              disabled={!canRevert}
-                              onClick={() => canRevert && handleOpenRevertModal(s)}
-                              style={{
-                                height: "34px",
-                                padding: "0 10px",
-                                fontSize: "12px",
-                                borderRadius: "8px",
-                                border: canRevert ? "1px solid #FED7AA" : "1px solid #E2E8F0",
-                                background: canRevert ? "#FFF7ED" : "#F8FAFC",
-                                color: canRevert ? "#C2410C" : "#94A3B8",
-                                display: "flex",
-                                alignItems: "center",
-                                justifyContent: "center",
-                                gap: "4px",
-                                fontWeight: "600",
-                                cursor: canRevert ? "pointer" : "not-allowed",
-                                opacity: canRevert ? 1 : 0.65,
-                                flexShrink: 0
-                              }}
-                              title={
-                                !isActive 
-                                  ? "Activate session to revert evaluation cycle" 
-                                  : `Revert to Cycle ${currentCycle - 1}`
-                              }
-                            >
-                              <RotateCcw size={13} color={canRevert ? "#C2410C" : "#94A3B8"} /> Revert
-                            </button>
-                          )}
-                        </div>
-
-                        <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(76px, 1fr))", gap: "6px", paddingTop: "8px", borderTop: "1px solid var(--border-color)" }}>
                           <button 
                             className="btn hoverable" 
                             style={{ 
+                              flex: 1,
                               height: "36px", 
-                              padding: "0 4px", 
-                              fontSize: "11.5px", 
+                              padding: "0 10px", 
+                              fontSize: "12.5px", 
                               borderRadius: "8px", 
                               border: "1px solid #CBD5E1", 
                               background: "#ffffff", 
@@ -1238,73 +1073,29 @@ export default function ManageSessions() {
                               display: "flex", 
                               alignItems: "center", 
                               justifyContent: "center", 
-                              gap: "3px",
+                              gap: "5px",
                               fontWeight: "600"
                             }} 
                             onClick={() => setExportSessionId(s.session_id)}
                             title="Export Report"
                           >
-                            <Download size={13} /> Report
+                            <Download size={14} /> Report
                           </button>
-                          <button 
-                            className="btn hoverable" 
-                            style={{ 
-                              height: "36px", 
-                              padding: "0 4px", 
-                              fontSize: "11.5px", 
-                              borderRadius: "8px", 
-                              border: "1px solid var(--border-color)", 
-                              background: "transparent", 
-                              color: "var(--primary)", 
-                              display: "flex", 
-                              alignItems: "center", 
-                              justifyContent: "center", 
-                              gap: "3px",
-                              fontWeight: "600"
-                            }} 
-                            onClick={() => handleNotifyStudents(s.session_id)} 
-                            disabled={notifying === s.session_id}
-                          >
-                            <Mail size={13} /> {notifying === s.session_id ? '...' : 'Email'}
-                          </button>
-                          <button 
-                            className="btn btn-track hoverable" 
-                            style={{ 
-                              height: "36px", 
-                              padding: "0 4px", 
-                              fontSize: "11.5px", 
-                              borderRadius: "8px", 
-                              display: "flex", 
-                              alignItems: "center", 
-                              justifyContent: "center", 
-                              gap: "3px",
-                              fontWeight: "600"
-                            }} 
-                            onClick={() => handleTrackSession(s.session_id)}
-                          >
-                            <Activity size={13} /> Track
-                          </button>
-                          <button 
-                            className="btn hoverable" 
-                            style={{ 
-                              height: "36px", 
-                              padding: "0 4px", 
-                              fontSize: "11.5px", 
-                              borderRadius: "8px", 
-                              border: "1px solid #FCD34D",
-                              background: "#FFFBEB",
-                              color: "#B45309",
-                              display: "flex", 
-                              alignItems: "center", 
-                              justifyContent: "center", 
-                              gap: "3px",
-                              fontWeight: "600"
-                            }} 
-                            onClick={() => setSessionToDelete(s.session_id)}
-                            aria-label="Archive Session"
-                          >
-                            <Archive size={13} /> Archive
-                          </button>
+                          <SessionActionsMenu
+                            session={s}
+                            isActive={isActive}
+                            currentCycle={currentCycle}
+                            totalCycles={totalCycles}
+                            canAdvance={canAdvance}
+                            canRevert={canRevert}
+                            hasMaxCycles={hasMaxCycles}
+                            isNotifying={notifying === s.session_id}
+                            onAdvance={() => handleOpenAdvanceModal(s)}
+                            onRevert={() => handleOpenRevertModal(s)}
+                            onNotify={() => handleNotifyStudents(s.session_id)}
+                            onArchive={() => setSessionToDelete(s.session_id)}
+                            buttonHeight="36px"
+                          />
                         </div>
                       </div>
                     );

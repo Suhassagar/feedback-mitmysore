@@ -774,10 +774,9 @@ const recordConsent = async (req, res) => {
         .catch(() => {});
     }
 
-    // Real-time notification to department and admin dashboards
-    const io = req.app.get('io');
+    // Real-time participation update for live session tracking (feedback toast only fires after actual submission)
+    const io = req.app?.get('io');
     if (io) {
-      io.emit("NEW_FEEDBACK_RECEIVED", { dept_id, session_id: targetSessionId });
       io.emit("STUDENT_PARTICIPATION_UPDATED", {
         session_id: targetSessionId,
         dept_id,
