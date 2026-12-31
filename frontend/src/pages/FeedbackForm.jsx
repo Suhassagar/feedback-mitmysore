@@ -24,6 +24,7 @@ import ConfirmModal from "../components/ui/ConfirmModal";
 import LoadingFallback from "../components/ui/LoadingFallback";
 import SubmissionConfirmation from "../components/ui/SubmissionConfirmation";
 import { getCycleName } from "../utils/cycleLabels";
+import { useAuth } from "../context/AuthContext";
 import "./FeedbackForm.css";
 
 const QUICK_FEEDBACK_OPTIONS = [
@@ -116,6 +117,7 @@ function FacultyAvatar({ photoUrl, name, size = 56, className = "" }) {
 export default function FeedbackForm() {
   const location = useLocation();
   const navigate = useNavigate();
+  const { logout } = useAuth();
   const session_id = location.state?.session_id || sessionStorage.getItem('active_feedback_session_id');
 
   const [loading, setLoading] = useState(true);
@@ -615,13 +617,21 @@ export default function FeedbackForm() {
       }
     }
 
-    if (success) {
+    const clearStudentStorage = () => {
       if (draftKey) sessionStorage.removeItem(draftKey);
+      sessionStorage.removeItem('student_auth_token');
       sessionStorage.removeItem('active_feedback_session_id');
       sessionStorage.removeItem('student_usn');
       sessionStorage.removeItem('feedback_student_seed');
       sessionStorage.removeItem('feedback_start_time_local');
       sessionStorage.removeItem('feedback_anonymity_acknowledged');
+      sessionStorage.removeItem('feedback_min_time_sec');
+      sessionStorage.removeItem('session_current_cycle');
+      sessionStorage.removeItem('session_total_cycles');
+    };
+
+    if (success) {
+      clearStudentStorage();
       try {
         await apiClient.post('/auth/logout');
       } catch {
@@ -644,7 +654,10 @@ export default function FeedbackForm() {
       <SubmissionConfirmation
         durationMs={4000}
         cycleLabel={getCycleName(currentCycle, totalCycles)}
-        onComplete={() => navigate("/", { replace: true })}
+        onComplete={async () => {
+          await logout({ skipApi: true });
+          navigate("/", { replace: true });
+        }}
       />
     );
   }
@@ -709,15 +722,8 @@ export default function FeedbackForm() {
             <button
               type="button"
               onClick={async () => {
-                try {
-                  await apiClient.post('/auth/logout');
-                } catch {
-                  // Ignore
-                }
-                sessionStorage.removeItem('student_auth_token');
-                sessionStorage.removeItem('student_usn');
-                sessionStorage.removeItem('active_feedback_session_id');
-                sessionStorage.removeItem('feedback_anonymity_acknowledged');
+                if (draftKey) sessionStorage.removeItem(draftKey);
+                await logout();
                 navigate('/');
               }}
               className="eval-btn-primary"

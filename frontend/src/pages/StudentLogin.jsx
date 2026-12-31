@@ -4,6 +4,7 @@ import { useNavigate } from "react-router-dom";
 import PageTransition from "../components/PageTransition";
 import { ArrowLeft } from "lucide-react";
 import { useAuth } from "../context/AuthContext";
+import { getCycleName } from "../utils/cycleLabels";
 
 export default function StudentLogin() {
   const [usn, setUsn] = useState("");
@@ -30,6 +31,13 @@ export default function StudentLogin() {
       );
 
       if (res.data.success) {
+        if (res.data.session?.is_already_done) {
+          const cyc = res.data.session.current_cycle || 1;
+          const tot = res.data.session.total_cycles || 4;
+          setError(`You have already submitted your feedback evaluation for Cycle ${cyc} (${getCycleName(cyc, tot)}).`);
+          return;
+        }
+
         // Dual-Layer Auth: Store token in sessionStorage for iOS / Safari ITP resilience
         if (res.data.token) {
           sessionStorage.setItem('student_auth_token', res.data.token);
@@ -63,7 +71,11 @@ export default function StudentLogin() {
         setError(res.data.message || "Invalid credentials");
       }
     } catch (err) {
-      if (err.response?.status === 429) {
+      if (err.response?.status === 409 && err.response?.data?.code === 'CYCLE_ALREADY_SUBMITTED') {
+        const cyc = err.response.data.current_cycle || 1;
+        const tot = err.response.data.total_cycles || 4;
+        setError(`You have already submitted your feedback evaluation for Cycle ${cyc} (${getCycleName(cyc, tot)}).`);
+      } else if (err.response?.status === 429) {
         setError(err.response.data?.message || "Too many failed login attempts for this student ID. Please wait 15 minutes before trying again.");
       } else if (err.response?.data?.message) {
         setError(err.response.data.message);
