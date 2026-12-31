@@ -21,7 +21,7 @@ export const AuthProvider = ({ children }) => {
       } else {
         setUser(null);
       }
-    } catch (err) {
+    } catch {
       setUser(null);
     } finally {
       setLoading(false);
@@ -40,7 +40,9 @@ export const AuthProvider = ({ children }) => {
 
   const logout = async (options = {}) => {
     try {
-      await apiClient.post('/auth/logout', { reason: options?.reason || 'MANUAL' });
+      if (!options?.skipApi) {
+        await apiClient.post('/auth/logout', { reason: options?.reason || 'MANUAL' });
+      }
     } catch (err) {
       console.error("Logout failed", err);
     } finally {
@@ -49,14 +51,19 @@ export const AuthProvider = ({ children }) => {
       sessionStorage.removeItem('student_usn');
       sessionStorage.removeItem('active_feedback_session_id');
       sessionStorage.removeItem('feedback_anonymity_acknowledged');
+      sessionStorage.removeItem('feedback_student_seed');
+      sessionStorage.removeItem('feedback_start_time_local');
+      sessionStorage.removeItem('feedback_min_time_sec');
+      sessionStorage.removeItem('session_current_cycle');
+      sessionStorage.removeItem('session_total_cycles');
       setUser(null);
     }
   };
 
-  // 1. Maintain WebSocket presence connection for active logged-in user
+  // 1. Maintain WebSocket presence connection for active logged-in staff user
   // Enables server to track active tabs and perform 5s grace-period tab-close auto-logout
   useEffect(() => {
-    if (!user) return;
+    if (!user || user.role === 'student') return;
     const socket = io(API_BASE_URL, { withCredentials: true });
     return () => {
       socket.disconnect();

@@ -111,6 +111,26 @@ describe('Student Login & Consent WebSocket Event Hygiene', () => {
     });
   });
 
+  it('1b. studentLogin rejects students who already submitted for the active cycle with HTTP 409', async () => {
+    mockState.cycleSubmissions = [{ session_id: 'S5A01', student_usn: '4MH23CS001', cycle_number: 1 }];
+    const emitted = [];
+    const mockIo = { emit: vi.fn((event, payload) => emitted.push({ event, payload })) };
+    const req = {
+      body: { usn: '4MH23CS001', session_id: 'S5A01' },
+      app: { get: (k) => (k === 'io' ? mockIo : null) },
+      session: { regenerate: (cb) => cb(null) }
+    };
+    const res = createMockRes();
+
+    await authController.studentLogin(req, res);
+
+    expect(res.statusCode).toBe(409);
+    expect(res.body.success).toBe(false);
+    expect(res.body.code).toBe('CYCLE_ALREADY_SUBMITTED');
+    expect(res.body.current_cycle).toBe(1);
+    expect(emitted).toHaveLength(0);
+  });
+
   it('2. recordConsent emits STUDENT_PARTICIPATION_UPDATED and does NOT emit NEW_FEEDBACK_RECEIVED', async () => {
     const emitted = [];
     const mockIo = { emit: vi.fn((event, payload) => emitted.push({ event, payload })) };

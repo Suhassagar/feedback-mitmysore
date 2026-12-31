@@ -263,8 +263,17 @@ const studentLogin = async (req, res) => {
       .where({ session_id, student_usn: usn, cycle_number: currentCycle })
       .first();
 
-    const isAlreadyDoneThisCycle = !!existingCycleSubmission;
-    const targetStatus = isAlreadyDoneThisCycle ? 'done' : 'pending';
+    if (existingCycleSubmission) {
+      return res.status(409).json({
+        success: false,
+        code: 'CYCLE_ALREADY_SUBMITTED',
+        current_cycle: currentCycle,
+        total_cycles: session.total_cycles || 4,
+        message: `You have already submitted your feedback evaluation for Cycle ${currentCycle}. Please wait until your department advances to the next evaluation cycle.`
+      });
+    }
+
+    const targetStatus = 'pending';
     await db('global_students')
       .where({ usn, dept_id })
       .update({
@@ -326,7 +335,7 @@ const studentLogin = async (req, res) => {
             section: session.section,
             current_cycle: session.current_cycle || 1,
             total_cycles: session.total_cycles || 4,
-            is_already_done: isAlreadyDoneThisCycle
+            is_already_done: false
           }
         });
       }
@@ -352,7 +361,7 @@ const studentLogin = async (req, res) => {
           section: session.section,
           current_cycle: session.current_cycle || 1,
           total_cycles: session.total_cycles || 4,
-          is_already_done: isAlreadyDoneThisCycle
+          is_already_done: false
         } 
       });
     });
