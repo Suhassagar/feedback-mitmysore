@@ -298,7 +298,6 @@ const studentLogin = async (req, res) => {
         cycle_number: currentCycle,
         status: targetStatus
       });
-      io.emit("NEW_FEEDBACK_RECEIVED", { dept_id, session_id });
     }
 
     // Generate signed ephemeral token for Safari / iOS ITP cross-site resilience
